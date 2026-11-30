@@ -1,3 +1,7 @@
+## 2026.11.29.1
+
+**Changed:** Bump @webframp/swamp-club 2026.11.03.1 → 2026.11.20.1
+
 ## 2026.11.20.2
 
 **Changed:** `approvalBinding` and `authorizedAction` records now carry `fetchedAt`, `durationMs` and `collectedBy`. The `target`, `context`, `assessment` and `actionBundle` records are unchanged because they are addressed or verified by a hash of their content.

@@ -5,7 +5,7 @@
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@std/internal@^1.0.14": "1.0.14",
     "jsr:@std/path@^1.1.4": "1.1.6",
-    "jsr:@swamp-club/swamp-testing@0.20261108.72": "0.20261108.72",
+    "jsr:@swamp-club/swamp-testing@0.20261120.73": "0.20261120.73",
     "npm:@marcbachmann/cel-js@7.6.1": "7.6.1",
     "npm:zod@4.6.5": "4.6.5",
     "npm:zod@4.6.7": "4.6.7",
@@ -27,8 +27,8 @@
         "jsr:@std/internal@^1.0.14"
       ]
     },
-    "@swamp-club/swamp-testing@0.20261108.72": {
-      "integrity": "7be5b3cc33ecfb1188ce333a9521458f8261eaa4556690532ef02f28d5a8633b",
+    "@swamp-club/swamp-testing@0.20261120.73": {
+      "integrity": "7674dc89301bce7e251564417c7001aed9912edec4d932c6f501c62973771792",
       "dependencies": [
         "jsr:@std/assert",
         "jsr:@std/path",
@@ -51,7 +51,7 @@
   },
   "workspace": {
     "dependencies": [
-      "jsr:@swamp-club/swamp-testing@0.20261108.72"
+      "jsr:@swamp-club/swamp-testing@0.20261120.73"
     ]
   }
 }

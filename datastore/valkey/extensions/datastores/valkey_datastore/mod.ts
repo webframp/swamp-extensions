@@ -14,7 +14,7 @@
  */
 
 import { z } from "npm:zod@4.6.7";
-import { Redis } from "npm:ioredis@6.0.0";
+import { Redis } from "npm:ioredis@6.1.0";
 import { Buffer } from "node:buffer";
 import { Sidecar } from "./sidecar.ts";
 import type { SidecarState } from "./sidecar.ts";
