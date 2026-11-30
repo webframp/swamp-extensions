@@ -17,7 +17,7 @@ import {
   createValkeyLock,
   createValkeyVerifier,
 } from "./mod.ts";
-import type { Redis } from "npm:ioredis@6.0.0";
+import type { Redis } from "npm:ioredis@6.1.0";
 import { FakeValkey } from "./_lib/fake_valkey.ts";
 import {
   Attr,

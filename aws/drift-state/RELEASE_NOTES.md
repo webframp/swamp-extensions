@@ -1,3 +1,9 @@
+## 2026.11.29.1
+
+**Changed:** Bump @webframp/aws/adopt 2026.11.10.1 → 2026.11.20.2
+
+**Changed:** Bump @webframp/aws/inventory 2026.11.10.1 → 2026.11.20.1
+
 ## 2026.11.20.1
 
 **Changed:** Bump @webframp/aws/adopt 2026.11.03.1 → 2026.11.10.1

@@ -1,6 +1,6 @@
 import { assertEquals, assertExists, assertRejects } from "@std/assert";
 import { assertDatastoreExportConformance } from "@swamp-club/swamp-testing";
-import type { Redis } from "npm:ioredis@6.0.0";
+import type { Redis } from "npm:ioredis@6.1.0";
 import {
   createSyncService,
   createValkeyLock,

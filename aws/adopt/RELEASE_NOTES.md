@@ -1,3 +1,49 @@
+## 2026.11.29.1
+
+**Changed:** Bump @aws-sdk/* 3.1173.0 → 3.1179.0 (7 packages)
+
+**Changed:** Bump @swamp/aws/apigatewayv2 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/autoscaling 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/cloudfront 2026.11.20.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/cloudwatch 2026.11.18.1 → 2026.11.27.1
+
+**Changed:** Bump @swamp/aws/ec2 2026.11.20.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/ecr 2026.11.17.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/ecs 2026.11.17.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/efs 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/eks 2026.11.17.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/elasticache 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/elasticloadbalancingv2 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/events 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/iam 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/kms 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/lambda 2026.11.20.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/logs 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/rds 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/route53 2026.11.20.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/s3 2026.11.20.1 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/secretsmanager 2026.11.08.2 → 2026.11.26.1
+
+**Changed:** Bump @swamp/aws/sns 2026.11.08.2 → 2026.11.26.1
+
 ## 2026.11.20.2
 
 **Changed:** Bump @swamp/aws/cloudfront 2026.11.08.2 → 2026.11.20.1

@@ -1,3 +1,7 @@
+## 2026.11.29.1
+
+**Changed:** Bump ioredis 6.0.0 → 6.1.0
+
 ## 2026.11.10.1
 
 **Changed:** Bump @opentelemetry/api 1.9.1 → 1.10.0

@@ -1,7 +1,7 @@
 manifestVersion: 1
 name: "@webframp/triage"
 license: Apache-2.0
-version: "2026.11.20.2"
+version: "2026.11.29.1"
 description: "Cross-provider, approval-gated triage policy, workflows, prompts, and factory definition."
 repository: "https://github.com/webframp/swamp-extensions"
 models:
@@ -21,7 +21,7 @@ dependencies:
   - "@webframp/github@2026.11.06.1"
   - "@webframp/gitlab@2026.11.17.1"
   - "@webframp/gitlab-review@2026.11.03.1"
-  - "@webframp/swamp-club@2026.11.03.1"
+  - "@webframp/swamp-club@2026.11.20.1"
 additionalFiles: [
   README.md,
   LICENSE.md,
