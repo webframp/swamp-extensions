@@ -15,6 +15,14 @@ const EXTENSION_NAME = "@webframp/gitlab-review";
 // Schemas
 // =============================================================================
 
+/**
+ * A project path or numeric ID. "." and ".." are rejected: encodeURIComponent
+ * leaves dots alone, so the URL parser would collapse them into another path.
+ */
+const ProjectPath = z.string().min(1).refine((p) => !/^\.{1,2}$/.test(p), {
+  message: 'project must not be "." or ".."',
+});
+
 const GlobalArgsSchema = z.object({
   host: z.string().min(1).describe(
     "GitLab hostname (e.g. gitlab.example.com)",
@@ -53,12 +61,22 @@ const MrDiffSchema = z.object({
   truncated: z.boolean().describe(
     "Whether GitLab's diff overflow limit was hit, dropping some file diffs",
   ),
+  diffRefs: z.object({
+    baseSha: z.string().describe("Base commit SHA of the diff"),
+    startSha: z.string().describe("Start commit SHA of the diff"),
+    headSha: z.string().describe("Head commit SHA the diff was taken at"),
+  }).nullable().optional().describe(
+    "Commit SHAs this diff snapshot was taken at; null if GitLab returned none",
+  ),
 });
 
 const ReviewDraftSchema = z.object({
   project: z.string().describe("Project the merge request belongs to"),
   iid: z.number().describe("Merge request IID"),
   body: z.string().describe("Draft review comment body (markdown)"),
+  headSha: z.string().nullable().optional().describe(
+    "Head SHA of the mrDiff snapshot when the draft was written; post_review approves only that head",
+  ),
   createdAt: z.string().describe(
     "Timestamp the draft was created or last edited",
   ),
@@ -199,6 +217,70 @@ async function assertMrOpen(
       `MR ${project}!${iid} is ${state}. Cannot post or approve a ${state} MR.`,
     );
   }
+}
+
+/** Head SHA the mrDiff snapshot was taken at, or null for a snapshot from before diffRefs. */
+async function snapshotHeadSha(
+  context: ModelContext,
+  project: string,
+  iid: number,
+): Promise<string | null> {
+  const snapshot = await context.readResource(
+    instanceName("mrDiff", project, iid),
+  );
+  const headSha = (snapshot?.diffRefs as { headSha?: unknown } | null)
+    ?.headSha;
+  return typeof headSha === "string" && headSha ? headSha : null;
+}
+
+/**
+ * Head to record in a review draft: the snapshot's. When the caller says which
+ * head it reviewed (`expectedHeadSha`), a snapshot that has moved on since, for
+ * example because get_mr_diff ran again concurrently, fails the write instead
+ * of binding the draft to code nobody read.
+ */
+async function draftHeadSha(
+  label: string,
+  context: ModelContext,
+  project: string,
+  iid: number,
+  expectedHeadSha: string | undefined,
+  previousHeadSha?: unknown,
+): Promise<string | null> {
+  const headSha = await snapshotHeadSha(context, project, iid);
+  // A revision without expectedHeadSha keeps the head the draft was bound to:
+  // if the snapshot has moved since, rebinding would approve code the draft
+  // never reviewed, so the caller must name the head it read.
+  if (
+    expectedHeadSha === undefined && typeof previousHeadSha === "string" &&
+    previousHeadSha && previousHeadSha !== headSha
+  ) {
+    throw new Error(
+      headSha === null
+        ? `${label}: the draft was written at ${previousHeadSha} but mrDiff is missing or records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
+        : `${label}: the draft was written at ${previousHeadSha} but mrDiff is now at ${headSha}; review the new diff and pass its head as expectedHeadSha`,
+    );
+  }
+  if (expectedHeadSha !== undefined && expectedHeadSha !== headSha) {
+    throw new Error(
+      `${label}: expectedHeadSha ${expectedHeadSha} is not the mrDiff snapshot's head (${
+        headSha ?? "none"
+      }); re-read the diff from get_mr_diff and review again`,
+    );
+  }
+  return headSha;
+}
+
+/**
+ * Request body for POST /approve. With a reviewed head, GitLab is given that
+ * `sha` and refuses (409) to approve a head that has moved since, so a push
+ * after review cannot be approved unseen. Without one (snapshots from before
+ * diffRefs) the approval is unbound, as before.
+ */
+function approveBody(sha: string | null): RequestInit {
+  return sha
+    ? { method: "POST", body: JSON.stringify({ sha }) }
+    : { method: "POST" };
 }
 
 async function gitlabFetch(
@@ -352,7 +434,7 @@ mutation updateNote($id: NoteID!, $body: String!) {
 /** GitLab MR review model — fetch diffs, draft reviews, post comments via GraphQL (REST fallback for diffs & approvals). */
 export const model = {
   type: "@webframp/gitlab-review",
-  version: "2026.11.03.1",
+  version: "2026.12.09.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -466,6 +548,12 @@ export const model = {
       description: "No schema changes — dependency/license maintenance bump",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.09.1",
+      description:
+        "Additive: optional mrDiff.diffRefs, reviewDraft.headSha and inlineReview bodyHash; new headSha, lineCommentDraft, discussionReply, discussions, and approvals resources",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   resources: {
     mrDiff: {
@@ -511,6 +599,9 @@ export const model = {
             noteId: z.number(),
             path: z.string(),
             newLine: z.number(),
+            bodyHash: z.string().optional().describe(
+              "SHA-256 prefix of the posted body, to detect a later edit",
+            ),
           }),
         ),
         postedAt: z.string(),
@@ -524,7 +615,7 @@ export const model = {
       description:
         "Fetch MR metadata via GraphQL and file diffs via REST (raw diff content not available in GraphQL).",
       arguments: z.object({
-        project: z.string().min(1).describe(
+        project: ProjectPath.describe(
           "Project path (e.g. mygroup/myproject)",
         ),
         iid: z.number().int().positive().describe("Merge request IID"),
@@ -573,6 +664,17 @@ export const model = {
         const truncated = !!(
           (changesData as Record<string, unknown>).overflow
         );
+        const refs = (changesData as Record<string, unknown>).diff_refs as
+          | { base_sha?: string; start_sha?: string; head_sha?: string }
+          | null
+          | undefined;
+        const diffRefs = refs?.base_sha && refs.start_sha && refs.head_sha
+          ? {
+            baseSha: refs.base_sha,
+            startSha: refs.start_sha,
+            headSha: refs.head_sha,
+          }
+          : null;
 
         const diffs = allRawDiffs.map((d: Record<string, unknown>) => ({
           oldPath: (d.old_path as string) ?? "",
@@ -595,6 +697,7 @@ export const model = {
           diffs,
           fetchedAt: new Date().toISOString(),
           truncated,
+          diffRefs,
         };
 
         const handle = await context.writeResource(
@@ -621,12 +724,20 @@ export const model = {
         "Store an AI-generated review draft for human review before posting. " +
         "The caller (agent/workflow) provides the analysis text.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Review comment body (markdown)"),
+        expectedHeadSha: z.string().min(1).optional().describe(
+          "Head SHA the body was written against (mrDiff.diffRefs.headSha as read); the write fails if the snapshot has moved on",
+        ),
       }),
       execute: async (
-        args: { project: string; iid: number; body: string },
+        args: {
+          project: string;
+          iid: number;
+          body: string;
+          expectedHeadSha?: string;
+        },
         context: ModelContext,
       ) => {
         const startMs = Date.now();
@@ -634,6 +745,13 @@ export const model = {
           project: args.project,
           iid: args.iid,
           body: args.body,
+          headSha: await draftHeadSha(
+            `analyze ${args.project}!${args.iid}`,
+            context,
+            args.project,
+            args.iid,
+            args.expectedHeadSha,
+          ),
           createdAt: new Date().toISOString(),
         };
         const handle = await context.writeResource(
@@ -659,12 +777,20 @@ export const model = {
         "Replace the current review draft body. Creates a new version " +
         "(previous versions retained per garbageCollection policy).",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Updated review comment body (markdown)"),
+        expectedHeadSha: z.string().min(1).optional().describe(
+          "Head SHA the body was written against (mrDiff.diffRefs.headSha as read); the write fails if the snapshot has moved on",
+        ),
       }),
       execute: async (
-        args: { project: string; iid: number; body: string },
+        args: {
+          project: string;
+          iid: number;
+          body: string;
+          expectedHeadSha?: string;
+        },
         context: ModelContext,
       ) => {
         const startMs = Date.now();
@@ -672,6 +798,16 @@ export const model = {
           project: args.project,
           iid: args.iid,
           body: args.body,
+          headSha: await draftHeadSha(
+            `edit_draft ${args.project}!${args.iid}`,
+            context,
+            args.project,
+            args.iid,
+            args.expectedHeadSha,
+            (await context.readResource(
+              instanceName("reviewDraft", args.project, args.iid),
+            ))?.headSha,
+          ),
           createdAt: new Date().toISOString(),
         };
         const handle = await context.writeResource(
@@ -694,9 +830,11 @@ export const model = {
     },
 
     approve_mr: {
-      description: "Approve a merge request without posting a comment.",
+      description:
+        "Approve a merge request without posting a comment. GitLab refuses the approval " +
+        "if the MR head has moved since get_mr_diff recorded it.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
       }),
       execute: async (
@@ -711,9 +849,9 @@ export const model = {
           host,
           token,
           `/projects/${pid}/merge_requests/${args.iid}/approve`,
-          {
-            method: "POST",
-          },
+          approveBody(
+            await snapshotHeadSha(context, args.project, args.iid),
+          ),
         );
         context.logger.info("Approved MR", {
           project: args.project,
@@ -726,7 +864,7 @@ export const model = {
     unapprove_mr: {
       description: "Remove approval from a merge request (request changes).",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
       }),
       execute: async (
@@ -768,7 +906,7 @@ export const model = {
       description:
         "Edit an existing review comment on a GitLab MR via GraphQL updateNote mutation.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         noteId: z.number().describe("Note ID to update"),
       }),
@@ -838,9 +976,10 @@ export const model = {
     post_review: {
       description:
         "Post the current review draft as a comment via GraphQL createNote, " +
-        "optionally approving or requesting changes (REST).",
+        "optionally approving or requesting changes (REST). An approval is bound to " +
+        "the head get_mr_diff recorded; GitLab refuses it if the MR has moved since.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         action: z
           .enum(["comment", "approve", "request_changes"])
@@ -868,6 +1007,63 @@ export const model = {
           throw new Error(
             `Review draft for ${args.project}!${args.iid} has no body field`,
           );
+        }
+
+        // An approval is bound to the head the body was written against. A
+        // draft whose head differs from the current snapshot reviews other
+        // code, and a live head that moved since means nobody saw the push;
+        // both fail here, before the note is posted.
+        let approveSha: string | null = null;
+        if (args.action === "approve") {
+          const label = `post_review approve ${args.project}!${args.iid}`;
+          const snapshotHead = await snapshotHeadSha(
+            context,
+            args.project,
+            args.iid,
+          );
+          const draftHead = typeof draft.headSha === "string" && draft.headSha
+            ? draft.headSha
+            : null;
+          if (draftHead && snapshotHead && draftHead !== snapshotHead) {
+            throw new Error(
+              `${label}: the review draft was written at ${draftHead} but mrDiff is now at ${snapshotHead}; review the new diff and revise with edit_draft, passing mrDiff.diffRefs.headSha as expectedHeadSha`,
+            );
+          }
+          approveSha = draftHead ?? snapshotHead;
+          if (approveSha) {
+            const versionsResp = await contextFetch(
+              label,
+              host,
+              token,
+              `/projects/${
+                encodeProject(args.project)
+              }/merge_requests/${args.iid}/versions`,
+            );
+            let versions: unknown;
+            try {
+              versions = await versionsResp.json();
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                `${label}: versions response was not valid JSON: ${msg}`,
+                { cause: err },
+              );
+            }
+            if (!Array.isArray(versions)) {
+              throw new Error(
+                `${label}: expected an array of MR diff versions`,
+              );
+            }
+            const liveHead = (versions[0] as { head_commit_sha?: string })
+              ?.head_commit_sha;
+            if (liveHead !== approveSha) {
+              throw new Error(
+                `${label}: the MR head moved from ${approveSha} to ${
+                  liveHead ?? "unknown"
+                } since review; nothing was posted. Re-run get_mr_diff and review again`,
+              );
+            }
+          }
         }
 
         // Get MR global ID for createNote
@@ -929,7 +1125,7 @@ export const model = {
             host,
             token,
             `/projects/${pid}/merge_requests/${args.iid}/approve`,
-            { method: "POST" },
+            approveBody(approveSha),
           );
           context.logger.info("Approved MR", {
             project: args.project,
@@ -969,7 +1165,7 @@ export const model = {
         "Post a comment positioned on a specific file/line in an MR diff " +
         "(GitLab REST discussions API — position requires the MR's current diff versions).",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Comment body (markdown)"),
         newPath: z.string().describe("File path on the new side of the diff"),
@@ -1114,7 +1310,7 @@ export const model = {
         "diff position (GitLab REST discussions API). Skips posting when the " +
         "same body was already posted as a thread on this MR.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().min(1).refine((s) => s.trim().length > 0, {
           message: "body must not be blank",

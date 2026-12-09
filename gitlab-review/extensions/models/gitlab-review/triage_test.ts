@@ -45,7 +45,7 @@ Deno.test("post_inline_review rejects stale MR heads", async () => {
           }],
         }, context as never),
       Error,
-      "head SHA changed",
+      "head SHA changed since expected-head; re-run get_mr_diff",
     );
   } finally {
     globalThis.fetch = originalFetch;
@@ -103,6 +103,8 @@ Deno.test("post_inline_review validates changed lines and records discussions", 
         noteId: 10,
         path: "src/example.ts",
         newLine: 1,
+        // SHA-256 prefix of "Review note".
+        bodyHash: "c2d4c598bbf18c16",
       }],
       postedAt:
         (getWrittenResources()[0].data as { postedAt: string }).postedAt,
@@ -303,4 +305,155 @@ Deno.test("post_inline_review arguments accept the global args swamp merges in",
     action: "comment",
     comments: [{ path: "src/example.ts", newLine: 1, body: "Review note" }],
   });
+});
+
+Deno.test("post_inline_review rejects a head SHA other than the one the mrDiff snapshot was taken at", async () => {
+  const originalFetch = globalThis.fetch;
+  let fetched = false;
+  globalThis.fetch = () => {
+    fetched = true;
+    return Promise.resolve(new Response("[]", { status: 200 }));
+  };
+  const name = `mrDiff-${encodeURIComponent(project)}-${iid}`;
+  const { context } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      [name]: {
+        ...storedResources[name],
+        diffRefs: { baseSha: "base", startSha: "start", headSha: "head-a" },
+      },
+    },
+  });
+  try {
+    await assertRejects(
+      () =>
+        extension.methods[0].post_inline_review.execute({
+          project,
+          iid,
+          expectedHeadSha: "head-b",
+          action: "comment",
+          comments: [{ path: "src/example.ts", newLine: 1, body: "nit" }],
+        }, context as never),
+      Error,
+      "not the head the mrDiff snapshot was taken at",
+    );
+    assertEquals(fetched, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("post_inline_review rejects an edited body at a position already posted at this head", async () => {
+  const originalFetch = globalThis.fetch;
+  const posts: unknown[] = [];
+  globalThis.fetch = (_input, init) => {
+    if (init?.method === "POST") {
+      posts.push(JSON.parse(String(init.body)));
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: "d1", notes: [{ id: 7 }] })),
+      );
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify([{
+          base_commit_sha: "base",
+          start_commit_sha: "start",
+          head_commit_sha: "head",
+        }]),
+      ),
+    );
+  };
+  const first = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources,
+  });
+  const args = (body: string) => ({
+    project,
+    iid,
+    expectedHeadSha: "head",
+    action: "comment" as const,
+    comments: [{ path: "src/example.ts", newLine: 1, body }],
+  });
+  try {
+    await extension.methods[0].post_inline_review.execute(
+      args("x"),
+      first.context as never,
+    );
+    const record = first.getWrittenResources().at(-1)!;
+    const second = createModelTestContext({
+      globalArgs: { host: "gitlab.example.com", token: "test-token" },
+      storedResources: {
+        ...storedResources,
+        [record.name]: record.data as Record<string, unknown>,
+      },
+    });
+    // The same body is skipped; an edited one fails instead of being dropped.
+    await extension.methods[0].post_inline_review.execute(
+      args("x\n"),
+      second.context as never,
+    );
+    await assertRejects(
+      () =>
+        extension.methods[0].post_inline_review.execute(
+          args("y"),
+          second.context as never,
+        ),
+      Error,
+      "already posted at this head with a different body",
+    );
+    assertEquals(posts.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("post_inline_review uses the old path for a renamed file", async () => {
+  const originalFetch = globalThis.fetch;
+  let position: Record<string, unknown> | undefined;
+  globalThis.fetch = (_input, init) => {
+    if (init?.method === "POST") {
+      position = JSON.parse(String(init.body)).position;
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: "d1", notes: [{ id: 7 }] })),
+      );
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify([{
+          base_commit_sha: "base",
+          start_commit_sha: "start",
+          head_commit_sha: "head",
+        }]),
+      ),
+    );
+  };
+  const name = `mrDiff-${encodeURIComponent(project)}-${iid}`;
+  const { context } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      [name]: {
+        ...storedResources[name],
+        diffs: [{
+          oldPath: "src/old.ts",
+          newPath: "src/example.ts",
+          diff: "@@ -1 +1 @@\n-old\n+new",
+        }],
+      },
+    },
+  });
+  try {
+    await extension.methods[0].post_inline_review.execute({
+      project,
+      iid,
+      expectedHeadSha: "head",
+      action: "comment",
+      comments: [{ path: "src/example.ts", newLine: 1, body: "nit" }],
+    }, context as never);
+    assertEquals(
+      [position?.old_path, position?.new_path],
+      ["src/old.ts", "src/example.ts"],
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

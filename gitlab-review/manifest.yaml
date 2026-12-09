@@ -1,7 +1,7 @@
 manifestVersion: 1
 name: "@webframp/gitlab-review"
 license: Apache-2.0
-version: "2026.11.03.1"
+version: "2026.12.09.1"
 description: |
   AI-assisted GitLab merge request code review with human approval gate.
   Uses GraphQL for notes and MR metadata, REST fallback for diff content
@@ -26,10 +26,18 @@ description: |
   - **post_line_comment** — Post a comment positioned on a specific file/line in the diff (REST discussions)
   - **post_discussion** — Open a general resolvable MR thread with no diff position (REST discussions; skips a body already posted)
   - **post_inline_review** — Post SHA-bound, changed-line-validated inline review comments
+  - **get_head_sha** — Fetch the MR's current head/base/start SHAs
+  - **analyze_line_comments** / **edit_line_comments** — Store and revise a draft of file/line comments
+  - **post_line_comments** — Post the line-comment draft through `post_inline_review` at the head `get_mr_diff` recorded
+  - **reply_to_discussion** — Reply to an existing thread, optionally resolving or reopening it
+  - **get_discussions** — Read an MR's threads with notes and resolved state (bounded, reports truncation)
+  - **get_approvals** — Read who approved an MR and which user the token belongs to
+  - **check_draft_ready** — Fail while the review draft is empty or still a placeholder
 repository: "https://github.com/webframp/swamp-extensions"
 models:
   - gitlab-review/review.ts
   - gitlab-review/triage.ts
+  - gitlab-review/inline.ts
 platforms:
   - linux-x86_64
   - linux-aarch64
