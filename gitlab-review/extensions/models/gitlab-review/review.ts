@@ -53,6 +53,13 @@ const MrDiffSchema = z.object({
   truncated: z.boolean().describe(
     "Whether GitLab's diff overflow limit was hit, dropping some file diffs",
   ),
+  diffRefs: z.object({
+    baseSha: z.string().describe("Base commit SHA of the diff"),
+    startSha: z.string().describe("Start commit SHA of the diff"),
+    headSha: z.string().describe("Head commit SHA the diff was taken at"),
+  }).nullable().optional().describe(
+    "Commit SHAs this diff snapshot was taken at; null if GitLab returned none",
+  ),
 });
 
 const ReviewDraftSchema = z.object({
@@ -352,7 +359,7 @@ mutation updateNote($id: NoteID!, $body: String!) {
 /** GitLab MR review model — fetch diffs, draft reviews, post comments via GraphQL (REST fallback for diffs & approvals). */
 export const model = {
   type: "@webframp/gitlab-review",
-  version: "2026.11.03.1",
+  version: "2026.12.09.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -466,6 +473,12 @@ export const model = {
       description: "No schema changes — dependency/license maintenance bump",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.09.1",
+      description:
+        "Additive: optional mrDiff.diffRefs; new headSha, lineCommentDraft, discussionReply, discussions, and approvals resources",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   resources: {
     mrDiff: {
@@ -573,6 +586,17 @@ export const model = {
         const truncated = !!(
           (changesData as Record<string, unknown>).overflow
         );
+        const refs = (changesData as Record<string, unknown>).diff_refs as
+          | { base_sha?: string; start_sha?: string; head_sha?: string }
+          | null
+          | undefined;
+        const diffRefs = refs?.base_sha && refs.start_sha && refs.head_sha
+          ? {
+            baseSha: refs.base_sha,
+            startSha: refs.start_sha,
+            headSha: refs.head_sha,
+          }
+          : null;
 
         const diffs = allRawDiffs.map((d: Record<string, unknown>) => ({
           oldPath: (d.old_path as string) ?? "",
@@ -595,6 +619,7 @@ export const model = {
           diffs,
           fetchedAt: new Date().toISOString(),
           truncated,
+          diffRefs,
         };
 
         const handle = await context.writeResource(

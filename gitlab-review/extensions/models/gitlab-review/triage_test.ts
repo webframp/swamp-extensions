@@ -304,3 +304,39 @@ Deno.test("post_inline_review arguments accept the global args swamp merges in",
     comments: [{ path: "src/example.ts", newLine: 1, body: "Review note" }],
   });
 });
+
+Deno.test("post_inline_review rejects a head SHA other than the one the mrDiff snapshot was taken at", async () => {
+  const originalFetch = globalThis.fetch;
+  let fetched = false;
+  globalThis.fetch = () => {
+    fetched = true;
+    return Promise.resolve(new Response("[]", { status: 200 }));
+  };
+  const name = `mrDiff-${encodeURIComponent(project)}-${iid}`;
+  const { context } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      [name]: {
+        ...storedResources[name],
+        diffRefs: { baseSha: "base", startSha: "start", headSha: "head-a" },
+      },
+    },
+  });
+  try {
+    await assertRejects(
+      () =>
+        extension.methods[0].post_inline_review.execute({
+          project,
+          iid,
+          expectedHeadSha: "head-b",
+          action: "comment",
+          comments: [{ path: "src/example.ts", newLine: 1, body: "nit" }],
+        }, context as never),
+      Error,
+      "not the head the mrDiff snapshot was taken at",
+    );
+    assertEquals(fetched, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

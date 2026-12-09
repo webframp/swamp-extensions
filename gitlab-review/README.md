@@ -41,17 +41,26 @@ globalArguments:
 
 ## Methods
 
-| Method              | Description                                          | Inputs                                                                  |
-| ------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------- |
-| `get_mr_diff`       | Fetch MR metadata and file diffs                     | `project`, `iid`                                                        |
-| `analyze`           | Store a review draft                                 | `project`, `iid`, `body`                                                |
-| `edit_draft`        | Revise draft (new version, history retained)         | `project`, `iid`, `body`                                                |
-| `update_review`     | Edit an existing MR comment in place                 | `project`, `iid`, `noteId`                                              |
-| `approve_mr`        | Approve MR without commenting                        | `project`, `iid`                                                        |
-| `unapprove_mr`      | Remove approval (request changes)                    | `project`, `iid`                                                        |
-| `post_review`       | Post draft as comment, optionally approve            | `project`, `iid`, `action?`                                             |
-| `post_line_comment` | Post a comment positioned on a file/line in the diff | `project`, `iid`, `body`, `newPath`, `newLine?`, `oldPath?`, `oldLine?` |
-| `post_discussion`   | Open a general resolvable thread (no diff position)  | `project`, `iid`, `body`                                                |
+| Method                  | Description                                            | Inputs                                                                  |
+| ----------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `get_mr_diff`           | Fetch MR metadata and file diffs                       | `project`, `iid`                                                        |
+| `analyze`               | Store a review draft                                   | `project`, `iid`, `body`                                                |
+| `edit_draft`            | Revise draft (new version, history retained)           | `project`, `iid`, `body`                                                |
+| `update_review`         | Edit an existing MR comment in place                   | `project`, `iid`, `noteId`                                              |
+| `approve_mr`            | Approve MR without commenting                          | `project`, `iid`                                                        |
+| `unapprove_mr`          | Remove approval (request changes)                      | `project`, `iid`                                                        |
+| `post_review`           | Post draft as comment, optionally approve              | `project`, `iid`, `action?`                                             |
+| `post_line_comment`     | Post a comment positioned on a file/line in the diff   | `project`, `iid`, `body`, `newPath`, `newLine?`, `oldPath?`, `oldLine?` |
+| `post_discussion`       | Open a general resolvable thread (no diff position)    | `project`, `iid`, `body`                                                |
+| `post_inline_review`    | Post SHA-bound, changed-line-validated inline comments | `project`, `iid`, `expectedHeadSha`, `comments`, `action`               |
+| `get_head_sha`          | Fetch the MR's head/base/start SHAs                    | `project`, `iid`                                                        |
+| `analyze_line_comments` | Store a draft of file/line comments                    | `project`, `iid`, `comments`                                            |
+| `edit_line_comments`    | Replace the line-comment draft (new version)           | `project`, `iid`, `comments`                                            |
+| `post_line_comments`    | Post the line-comment draft via `post_inline_review`   | `project`, `iid`, `action`                                              |
+| `reply_to_discussion`   | Reply to a thread, optionally resolve or reopen it     | `project`, `iid`, `discussionId`, `body`, `resolved?`                   |
+| `get_discussions`       | Read all threads with notes and resolved state         | `project`, `iid`, `noteIds?`                                            |
+| `get_approvals`         | Read approvers and the token's username                | `project`, `iid`                                                        |
+| `check_draft_ready`     | Fail while the review draft is empty or a placeholder  | `project`, `iid`, `placeholder?`                                        |
 
 The `action` parameter on `post_review` accepts: `comment` (default), `approve`,
 or `request_changes`.
@@ -78,15 +87,54 @@ duplicate. Two cases still can:
 Posting an identical body twice on purpose is not possible while the record is
 retained (30 days).
 
+`get_mr_diff` records the head, base, and start SHAs its diff was taken at
+(`diffRefs`). `post_line_comments` posts the stored `lineCommentDraft` through
+`post_inline_review` at that head, so run `get_mr_diff` and
+`analyze_line_comments` first. `post_inline_review` rejects an `expectedHeadSha`
+other than the one the snapshot recorded, so comments checked against one diff
+are never anchored on a later push. After a push, re-run `get_mr_diff` and
+review again; `get_head_sha` alone does not refresh the snapshot.
+`analyze_line_comments` and `edit_line_comments` check each comment against the
+snapshot when the draft is stored, so a duplicate position or an unchanged line
+fails while the draft is being edited, not after approval.
+
+`post_line_comments` reads the draft by instance name rather than through
+workflow inputs, so a draft revised with `edit_line_comments` while a workflow
+waits at a manual approval step is the one that gets posted. It fails when no
+draft exists. An empty draft posts nothing with `action: comment` and is
+rejected with `action: request_changes`; use `unapprove_mr` to request changes
+without line comments. `check_draft_ready` reads `reviewDraft` the same way and
+fails while the body is empty or equals `placeholder` (default `Placeholder`,
+the body the approval-gate workflow below stores), so a workflow can stop before
+`post_review` posts placeholder text. Drafts hold at most 50 line comments, the
+most `post_inline_review` accepts in one call.
+
+`reply_to_discussion` skips posting when the body matches the most recent reply
+it recorded for that thread (line endings and trailing whitespace are ignored),
+then applies `resolved` if it is set. The reply is recorded before the thread is
+resolved, so retrying after a failed resolve does not post the reply twice. It
+does not require an open MR, so threads can be followed up after a merge.
+`get_discussions` is read-only and reads at most 5000 threads (50 pages of 100);
+`truncated` is `true` when the MR has more. With `noteIds` it keeps only the
+threads that contain those notes, fails if any note is missing, and stores the
+subset under its own instance name with `noteIds` set, so it never replaces the
+full snapshot.
+
 ## Resources
 
-| Resource           | Description                          | Retention        |
-| ------------------ | ------------------------------------ | ---------------- |
-| `mrDiff`           | MR metadata and file diffs           | 7d, 5 versions   |
-| `reviewDraft`      | Draft comment (editable)             | 7d, 10 versions  |
-| `reviewPosted`     | Record of posted comments            | 30d, 5 versions  |
-| `lineComment`      | Record of diff-positioned comments   | 30d, 20 versions |
-| `discussionThread` | Record of general resolvable threads | 30d, 20 versions |
+| Resource           | Description                           | Retention        |
+| ------------------ | ------------------------------------- | ---------------- |
+| `mrDiff`           | MR metadata and file diffs            | 7d, 5 versions   |
+| `reviewDraft`      | Draft comment (editable)              | 7d, 10 versions  |
+| `reviewPosted`     | Record of posted comments             | 30d, 5 versions  |
+| `lineComment`      | Record of diff-positioned comments    | 30d, 20 versions |
+| `discussionThread` | Record of general resolvable threads  | 30d, 20 versions |
+| `inlineReview`     | SHA-bound inline review evidence      | 30d, 20 versions |
+| `headSha`          | MR head/base/start SHAs               | 7d, 5 versions   |
+| `lineCommentDraft` | Draft file/line comments (editable)   | 7d, 10 versions  |
+| `discussionReply`  | Record of replies to existing threads | 30d, 20 versions |
+| `discussions`      | Snapshot of an MR's threads           | 7d, 10 versions  |
+| `approvals`        | Approvers and the token's username    | 7d, 10 versions  |
 
 The `reviewDraft` retains 10 versions. Compare drafts before approving:
 
@@ -224,8 +272,15 @@ jobs:
           prompt: "Review draft. Use edit_draft to revise, then approve.",
           timeout: 86400,
         }
-      - name: post-review
+      - name: check-draft
         dependsOn: [{ step: approval-gate, condition: { type: succeeded } }]
+        task:
+          type: model_method
+          modelIdOrName: mr-reviewer
+          methodName: check_draft_ready
+          inputs: { project: "${{ inputs.project }}", iid: "${{ inputs.iid }}" }
+      - name: post-review
+        dependsOn: [{ step: check-draft, condition: { type: succeeded } }]
         task:
           type: model_method
           modelIdOrName: mr-reviewer
@@ -235,6 +290,36 @@ jobs:
             iid: "${{ inputs.iid }}",
             action: "${{ inputs.action }}",
           }
+```
+
+To gate line comments the same way, add steps that store a draft before the gate
+and post it after. An agent fills the draft with `edit_line_comments` while the
+workflow waits:
+
+```yaml
+- name: analyze-lines
+  dependsOn: [{ step: fetch-diff, condition: { type: succeeded } }]
+  task:
+    type: model_method
+    modelIdOrName: mr-reviewer
+    methodName: analyze_line_comments
+    inputs: {
+      project: "${{ inputs.project }}",
+      iid: "${{ inputs.iid }}",
+      comments: [],
+    }
+# Make approval-gate depend on analyze-lines as well as analyze.
+- name: post-lines
+  dependsOn: [{ step: post-review, condition: { type: succeeded } }]
+  task:
+    type: model_method
+    modelIdOrName: mr-reviewer
+    methodName: post_line_comments
+    inputs: {
+      project: "${{ inputs.project }}",
+      iid: "${{ inputs.iid }}",
+      action: comment,
+    }
 ```
 
 ## Driving Reviews from an Agent Harness

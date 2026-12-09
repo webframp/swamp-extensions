@@ -32,7 +32,7 @@ async function request(ctx: Ctx, path: string, init?: RequestInit) {
   }
   return response;
 }
-function changedLines(diff: string): Set<number> {
+export function changedLines(diff: string): Set<number> {
   const lines = new Set<number>();
   let current = 0;
   for (const line of diff.split("\n")) {
@@ -47,6 +47,38 @@ function changedLines(diff: string): Set<number> {
     } else if (!line.startsWith("-") && !line.startsWith("\\")) current++;
   }
   return lines;
+}
+/**
+ * Rejects duplicate positions and lines that are not added in the snapshot's
+ * diff. Shared with the line-comment draft methods in inline.ts.
+ */
+export function validateComments(
+  snapshot: Record<string, unknown>,
+  comments: z.infer<typeof Comment>[],
+): void {
+  const files = Array.isArray(snapshot.diffs)
+    ? snapshot.diffs as Record<string, unknown>[]
+    : [];
+  const seenPositions = new Set<string>();
+  for (const comment of comments) {
+    const position = `${comment.path}:${comment.newLine}`;
+    if (seenPositions.has(position)) {
+      throw new Error(
+        `Comment ${position} is duplicated in this request`,
+      );
+    }
+    seenPositions.add(position);
+  }
+  for (const comment of comments) {
+    const file = files.find((f) => f.newPath === comment.path);
+    if (
+      !file || !changedLines(String(file.diff ?? "")).has(comment.newLine)
+    ) {
+      throw new Error(
+        `Comment ${comment.path}:${comment.newLine} is not a changed line in the immutable diff`,
+      );
+    }
+  }
 }
 /** GitLab review augmentation for SHA-bound, changed-line inline reviews. */
 export const extension = {
@@ -82,29 +114,19 @@ export const extension = {
             "A current opened immutable mrDiff snapshot is required",
           );
         }
-        const files = Array.isArray(snapshot.diffs)
-          ? snapshot.diffs as Record<string, unknown>[]
-          : [];
-        const seenPositions = new Set<string>();
-        for (const comment of args.comments) {
-          const position = `${comment.path}:${comment.newLine}`;
-          if (seenPositions.has(position)) {
-            throw new Error(
-              `Comment ${position} is duplicated in this request`,
-            );
-          }
-          seenPositions.add(position);
+        // Snapshots from get_mr_diff 2026.12.09.1+ record the head they were
+        // taken at. The comments were validated against that diff, so they
+        // must be posted at that head, not one fetched separately later.
+        const diffRefs = snapshot.diffRefs as { headSha?: unknown } | null;
+        if (
+          typeof diffRefs?.headSha === "string" &&
+          diffRefs.headSha !== args.expectedHeadSha
+        ) {
+          throw new Error(
+            `expectedHeadSha ${args.expectedHeadSha} is not the head the mrDiff snapshot was taken at (${diffRefs.headSha}); re-run get_mr_diff and review before posting`,
+          );
         }
-        for (const comment of args.comments) {
-          const file = files.find((f) => f.newPath === comment.path);
-          if (
-            !file || !changedLines(String(file.diff ?? "")).has(comment.newLine)
-          ) {
-            throw new Error(
-              `Comment ${comment.path}:${comment.newLine} is not a changed line in the immutable diff`,
-            );
-          }
-        }
+        validateComments(snapshot, args.comments);
         const project = encodeURIComponent(args.project);
         const versions = await (await request(
           context,

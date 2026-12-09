@@ -1,0 +1,563 @@
+import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
+import { createModelTestContext } from "@swamp-club/swamp-testing";
+import { z } from "npm:zod@4.6.7";
+import { extension } from "./inline.ts";
+
+const project = "group/repo";
+const iid = 4;
+const key = (spec: string) => `${spec}-${encodeURIComponent(project)}-${iid}`;
+const globalArgs = { host: "gitlab.example.com", token: "test-token" };
+const method = <K extends string>(name: K) =>
+  // deno-lint-ignore no-explicit-any
+  (extension.methods.find((m) => name in m) as any)[name];
+
+/** mrDiff snapshot with lines 1-60 of src/a.ts added, taken at head "head". */
+const mrDiff = {
+  state: "opened",
+  diffs: [{
+    newPath: "src/a.ts",
+    diff: "@@ -0,0 +1,60 @@\n" +
+      Array.from({ length: 60 }, (_, i) => `+line ${i + 1}`).join("\n"),
+  }],
+  diffRefs: { baseSha: "base", startSha: "start", headSha: "head" },
+};
+const comment = (newLine: number, body = "nit") => ({
+  path: "src/a.ts",
+  newLine,
+  body,
+});
+
+type Handler = (url: URL, init?: RequestInit) => Response;
+async function withFetch(handler: Handler, fn: () => Promise<void>) {
+  const original = globalThis.fetch;
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) =>
+    Promise.resolve(handler(new URL(String(input)), init));
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+const noFetch: Handler = () => {
+  throw new Error("unexpected fetch");
+};
+const json = (body: unknown, headers?: Record<string, string>) =>
+  new Response(JSON.stringify(body), { status: 200, headers });
+
+Deno.test("get_head_sha stores the latest diff version SHAs", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    () =>
+      json([{
+        head_commit_sha: "head",
+        base_commit_sha: "base",
+        start_commit_sha: "start",
+      }]),
+    async () => {
+      await method("get_head_sha").execute({ project, iid }, context);
+    },
+  );
+  const data = getWrittenResources()[0].data as Record<string, unknown>;
+  assertEquals(getWrittenResources()[0].name, key("headSha"));
+  assertEquals(
+    [data.headSha, data.baseSha, data.startSha],
+    ["head", "base", "start"],
+  );
+});
+
+Deno.test("get_head_sha names the method and MR in API errors", async () => {
+  const { context } = createModelTestContext({ globalArgs });
+  await withFetch(() => new Response("nope", { status: 403 }), async () => {
+    await assertRejects(
+      () => method("get_head_sha").execute({ project, iid }, context),
+      Error,
+      `get_head_sha ${project}!${iid}: GitLab API 403: nope`,
+    );
+  });
+});
+
+Deno.test("get_approvals lists approvers and the token user", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    (url) =>
+      url.pathname.endsWith("/user")
+        ? json({ username: "me" })
+        : json({ approved_by: [{ user: { username: "alice" } }, {}] }),
+    async () => {
+      await method("get_approvals").execute({ project, iid }, context);
+    },
+  );
+  const data = getWrittenResources()[0].data as Record<string, unknown>;
+  assertEquals(data.approvedBy, ["alice"]);
+  assertEquals(data.currentUser, "me");
+});
+
+Deno.test("get_approvals wraps a non-JSON response", async () => {
+  const { context } = createModelTestContext({ globalArgs });
+  await withFetch(() => new Response("<html>", { status: 200 }), async () => {
+    await assertRejects(
+      () => method("get_approvals").execute({ project, iid }, context),
+      Error,
+      "response was not valid JSON",
+    );
+  });
+});
+
+Deno.test("line-comment drafts are capped at post_inline_review's 50-comment limit", () => {
+  const comments = Array.from({ length: 51 }, (_, i) => comment(i + 1));
+  for (const name of ["analyze_line_comments", "edit_line_comments"]) {
+    assertEquals(
+      method(name).arguments.safeParse({ project, iid, comments }).success,
+      false,
+    );
+  }
+});
+
+Deno.test("edit_line_comments rejects duplicates and unchanged lines while the draft is edited", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: {
+        state: "opened",
+        diffs: [{ newPath: "src/a.ts", diff: "@@ -1 +1 @@\n-old\n+new" }],
+      },
+    },
+  });
+  await assertRejects(
+    () =>
+      method("edit_line_comments").execute(
+        { project, iid, comments: [comment(1), comment(1, "again")] },
+        context,
+      ),
+    Error,
+    "duplicated",
+  );
+  await assertRejects(
+    () =>
+      method("edit_line_comments").execute(
+        { project, iid, comments: [comment(999)] },
+        context,
+      ),
+    Error,
+    "not a changed line",
+  );
+  assertEquals(getWrittenResources(), []);
+});
+
+Deno.test("analyze_line_comments requires get_mr_diff for a non-empty draft", async () => {
+  const { context } = createModelTestContext({ globalArgs });
+  await assertRejects(
+    () =>
+      method("analyze_line_comments").execute(
+        { project, iid, comments: [comment(1)] },
+        context,
+      ),
+    Error,
+    "run get_mr_diff first",
+  );
+});
+
+Deno.test("analyze_line_comments stores an empty draft without an mrDiff snapshot", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await method("analyze_line_comments").execute(
+    { project, iid, comments: [] },
+    context,
+  );
+  assertEquals(getWrittenResources()[0].name, key("lineCommentDraft"));
+});
+
+Deno.test("post_line_comments skips an empty draft without calling GitLab", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: { [key("lineCommentDraft")]: { comments: [] } },
+  });
+  await withFetch(noFetch, async () => {
+    const result = await method("post_line_comments").execute(
+      { project, iid, action: "comment" },
+      context,
+    );
+    assertEquals(result.dataHandles, []);
+  });
+});
+
+Deno.test("post_line_comments rejects request_changes with an empty draft", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: { [key("lineCommentDraft")]: { comments: [] } },
+  });
+  await withFetch(noFetch, async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "request_changes" },
+          context,
+        ),
+      Error,
+      "use unapprove_mr",
+    );
+  });
+});
+
+Deno.test("post_line_comments fails when no draft exists", async () => {
+  const { context } = createModelTestContext({ globalArgs });
+  await withFetch(noFetch, async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "request_changes" },
+          context,
+        ),
+      Error,
+      "no line comment draft found",
+    );
+  });
+});
+
+Deno.test("post_line_comments posts the draft at the head the mrDiff snapshot was taken at", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: mrDiff,
+      // A later get_head_sha result must not override the snapshot's head.
+      [key("headSha")]: { headSha: "newer-head" },
+      [key("lineCommentDraft")]: { comments: [comment(1)] },
+    },
+  });
+  let posted: { body?: string; position?: { head_sha?: string } } | undefined;
+  await withFetch((url, init) => {
+    if (url.pathname.endsWith("/versions")) {
+      return json([{
+        head_commit_sha: "head",
+        base_commit_sha: "base",
+        start_commit_sha: "start",
+      }]);
+    }
+    posted = JSON.parse(String(init?.body));
+    return json({ id: "d1", notes: [{ id: 7 }] });
+  }, async () => {
+    await method("post_line_comments").execute(
+      { project, iid, action: "comment" },
+      context,
+    );
+  });
+  assertEquals([posted?.body, posted?.position?.head_sha], ["nit", "head"]);
+  const last = getWrittenResources().at(-1)!;
+  assertEquals(last.specName, "inlineReview");
+  assertEquals(
+    (last.data as { expectedHeadSha: string }).expectedHeadSha,
+    "head",
+  );
+});
+
+Deno.test("post_line_comments requires an mrDiff snapshot with a head SHA", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: { ...mrDiff, diffRefs: null },
+      [key("lineCommentDraft")]: { comments: [comment(1)] },
+    },
+  });
+  await withFetch(noFetch, async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "comment" },
+          context,
+        ),
+      Error,
+      "run get_mr_diff first",
+    );
+  });
+});
+
+Deno.test("post_line_comments validates the stored draft against post_inline_review's arguments", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: mrDiff,
+      [key("lineCommentDraft")]: {
+        comments: Array.from({ length: 51 }, (_, i) => comment(i + 1)),
+      },
+    },
+  });
+  await withFetch(noFetch, async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "comment" },
+          context,
+        ),
+      z.ZodError,
+    );
+  });
+});
+
+Deno.test("reply_to_discussion replies, resolves, and skips an identical repeat", async () => {
+  const calls: string[] = [];
+  const handler: Handler = (url, init) => {
+    calls.push(`${init?.method} ${url.pathname}${url.search}`);
+    return init?.method === "PUT"
+      ? json({ notes: [{ resolvable: true, resolved: true }] })
+      : json({ id: 9 });
+  };
+  const first = createModelTestContext({ globalArgs });
+  await withFetch(handler, async () => {
+    await method("reply_to_discussion").execute(
+      { project, iid, discussionId: "d1", body: "done", resolved: true },
+      first.context,
+    );
+  });
+  assertEquals(calls.length, 2);
+  assertEquals(calls[1].endsWith("/discussions/d1?resolved=true"), true);
+  const written = first.getWrittenResources();
+  assertEquals(written.at(-1)!.name, `${key("discussionReply")}-d1`);
+  const stored = written.at(-1)!.data as Record<string, unknown>;
+  assertEquals([stored.noteId, stored.resolved], [9, true]);
+
+  // A repeat whose body differs only by line endings and trailing
+  // whitespace posts nothing and leaves the record untouched.
+  calls.length = 0;
+  const second = createModelTestContext({
+    globalArgs,
+    storedResources: { [`${key("discussionReply")}-d1`]: stored },
+  });
+  await withFetch(handler, async () => {
+    const result = await method("reply_to_discussion").execute(
+      { project, iid, discussionId: "d1", body: "done\r\n" },
+      second.context,
+    );
+    assertEquals(result.dataHandles, []);
+  });
+  assertEquals(calls, []);
+  assertEquals(second.getWrittenResources(), []);
+});
+
+Deno.test("reply_to_discussion records the reply before resolving, so a retry after a failed resolve does not re-post", async () => {
+  const calls: string[] = [];
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch((url, init) => {
+    calls.push(`${init?.method} ${url.pathname}`);
+    return init?.method === "PUT"
+      ? new Response("boom", { status: 500 })
+      : json({ id: 9 });
+  }, async () => {
+    await assertRejects(
+      () =>
+        method("reply_to_discussion").execute(
+          { project, iid, discussionId: "d1", body: "done", resolved: true },
+          context,
+        ),
+      Error,
+      "GitLab API 500",
+    );
+  });
+  const stored = getWrittenResources()[0];
+  assertEquals(stored.name, `${key("discussionReply")}-d1`);
+  const data = stored.data as Record<string, unknown>;
+  assertEquals([data.noteId, data.resolved], [9, null]);
+
+  calls.length = 0;
+  const retry = createModelTestContext({
+    globalArgs,
+    storedResources: { [stored.name]: data },
+  });
+  await withFetch((url, init) => {
+    calls.push(`${init?.method} ${url.pathname}`);
+    return json({ notes: [{ resolvable: true, resolved: true }] });
+  }, async () => {
+    await method("reply_to_discussion").execute(
+      { project, iid, discussionId: "d1", body: "done", resolved: true },
+      retry.context,
+    );
+  });
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0].startsWith("PUT "), true);
+  const retried = retry.getWrittenResources()[0].data as Record<
+    string,
+    unknown
+  >;
+  assertEquals(
+    [retried.resolved, retried.postedAt],
+    [true, data.postedAt],
+  );
+});
+
+Deno.test("reply_to_discussion rejects a blank body", () => {
+  assertEquals(
+    method("reply_to_discussion").arguments.safeParse({
+      project,
+      iid,
+      discussionId: "d1",
+      body: "   ",
+    }).success,
+    false,
+  );
+});
+
+Deno.test("get_discussions follows pages and filters by note ID", async () => {
+  const note = (id: number) => ({
+    id,
+    created_at: "t",
+    body: `n${id}`,
+    system: false,
+    resolvable: true,
+    resolved: false,
+  });
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    (url) =>
+      url.searchParams.get("page") === "1"
+        ? json([{ id: "a", notes: [note(1)] }], { "x-next-page": "2" })
+        : json([{ id: "b", notes: [note(2)] }], { "x-next-page": "" }),
+    async () => {
+      await method("get_discussions").execute(
+        { project, iid, noteIds: [2] },
+        context,
+      );
+      await assertRejects(
+        () =>
+          method("get_discussions").execute(
+            { project, iid, noteIds: [3] },
+            context,
+          ),
+        Error,
+        "note(s) 3 not found",
+      );
+      await method("get_discussions").execute({ project, iid }, context);
+    },
+  );
+  const [filtered, full] = getWrittenResources();
+  const filteredData = filtered.data as {
+    discussions: Array<{ discussionId: string; resolved: boolean | null }>;
+    noteIds: number[] | null;
+  };
+  assertEquals(
+    filteredData.discussions.map((d) => [d.discussionId, d.resolved]),
+    [["b", false]],
+  );
+  assertEquals(filteredData.noteIds, [2]);
+  // The filtered subset does not overwrite the full snapshot.
+  assertEquals(full.name, key("discussions"));
+  assertEquals(filtered.name.startsWith(`${key("discussions")}-notes-`), true);
+  assertEquals(
+    [
+      (full.data as { discussions: unknown[] }).discussions.length,
+      (full.data as { noteIds: unknown }).noteIds,
+    ],
+    [2, null],
+  );
+});
+
+Deno.test("get_discussions stops at the page cap and reports truncation", async () => {
+  let requests = 0;
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch((url) => {
+    requests++;
+    const page = Number(url.searchParams.get("page"));
+    return json([{ id: `d${page}`, notes: [] }], {
+      "x-next-page": String(page + 1),
+    });
+  }, async () => {
+    await method("get_discussions").execute({ project, iid }, context);
+  });
+  assertEquals(requests, 50);
+  const data = getWrittenResources()[0].data as {
+    discussions: unknown[];
+    truncated: boolean;
+  };
+  assertEquals([data.discussions.length, data.truncated], [50, true]);
+});
+
+Deno.test("get_discussions reports truncated: false when every page was read", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    () => json([{ id: "a", notes: [] }], { "x-next-page": "" }),
+    async () => {
+      await method("get_discussions").execute({ project, iid }, context);
+    },
+  );
+  assertEquals(
+    (getWrittenResources()[0].data as { truncated: boolean }).truncated,
+    false,
+  );
+});
+
+Deno.test("get_discussions treats a full page without x-next-page as truncated", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    () =>
+      json(Array.from({ length: 100 }, (_, i) => ({ id: `d${i}`, notes: [] }))),
+    async () => {
+      await method("get_discussions").execute({ project, iid }, context);
+    },
+  );
+  assertEquals(
+    (getWrittenResources()[0].data as { truncated: boolean }).truncated,
+    true,
+  );
+});
+
+Deno.test("get_discussions fails when x-next-page does not advance", async () => {
+  let requests = 0;
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(() => {
+    requests++;
+    return json([{ id: "a", notes: [] }], { "x-next-page": "1" });
+  }, async () => {
+    await assertRejects(
+      () => method("get_discussions").execute({ project, iid }, context),
+      Error,
+      "does not advance",
+    );
+  });
+  assertEquals(requests, 1);
+  assertEquals(getWrittenResources(), []);
+});
+
+Deno.test("check_draft_ready rejects the placeholder and accepts a real body", async () => {
+  const run = (body: string) =>
+    method("check_draft_ready").execute(
+      { project, iid },
+      createModelTestContext({
+        globalArgs,
+        storedResources: { [key("reviewDraft")]: { body } },
+      }).context,
+    );
+  await assertRejects(() => run("Placeholder"), Error, "placeholder");
+  await assertRejects(() => run("  "), Error, "empty");
+  assertEquals((await run("Looks good.")).dataHandles, []);
+});
+
+Deno.test("check_draft_ready honours a custom placeholder", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: { [key("reviewDraft")]: { body: "TBD\n" } },
+  });
+  await assertRejects(
+    () =>
+      method("check_draft_ready").execute(
+        { project, iid, placeholder: "TBD" },
+        context,
+      ),
+    Error,
+    "placeholder",
+  );
+});

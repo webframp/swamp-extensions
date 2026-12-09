@@ -194,6 +194,7 @@ Deno.test("get_mr_diff fetches metadata via GraphQL and diffs via REST", async (
               renamed_file: false,
               deleted_file: false,
             }],
+            diff_refs: { base_sha: "b", start_sha: "s", head_sha: "h" },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
@@ -215,6 +216,7 @@ Deno.test("get_mr_diff fetches metadata via GraphQL and diffs via REST", async (
     const resources = getWrittenResources();
     assertEquals(resources.length, 1);
     const data = resources[0].data as any;
+    assertEquals(data.diffRefs, { baseSha: "b", startSha: "s", headSha: "h" });
     assertEquals(data.title, "Test MR");
     assertEquals(data.state, "opened");
     assertEquals(data.sourceBranch, "feature");
@@ -280,6 +282,7 @@ Deno.test("get_mr_diff handles non-array changes gracefully", async () => {
     const data = getWrittenResources()[0].data as any;
     assertEquals(data.diffs.length, 0);
     assertEquals(data.truncated, false);
+    assertEquals(data.diffRefs, null);
   } finally {
     globalThis.fetch = original;
   }
