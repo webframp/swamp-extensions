@@ -6147,7 +6147,9 @@ export const model = {
 
     merge: {
       description:
-        "Merge a merge request; with sha, only if the source branch head is still that commit",
+        "Merge a merge request; with sha, only if the source branch head is still that commit. " +
+        "GitLab may finish a merge in the background: the stored state is what it reported, so " +
+        "check it is merged before relying on the merge.",
       arguments: z.object({
         project: z.string().min(1),
         iid: z.number().int().positive(),
@@ -6203,10 +6205,20 @@ export const model = {
             collectedBy: EXTENSION_NAME,
           },
         );
-        ctx.logger.info("Merged MR !{iid} in {project}", {
-          iid: args.iid,
-          project: args.project,
-        });
+        if (mr.state === "merged") {
+          ctx.logger.info("Merged MR !{iid} in {project}", {
+            iid: args.iid,
+            project: args.project,
+          });
+        } else {
+          // GitLab may accept the merge and finish it in the background,
+          // where it can still fail (for example on a push that lands in
+          // between). The stored state says what GitLab reported.
+          ctx.logger.warn(
+            "Merge of !{iid} in {project} accepted but not complete (state: {state}); check the MR before relying on it",
+            { iid: args.iid, project: args.project, state: mr.state },
+          );
+        }
         return { dataHandles: [handle] };
       },
     },

@@ -9128,3 +9128,30 @@ Deno.test("redirect errors do not echo an opaque-origin Location", async () => {
     globalThis.fetch = original;
   }
 });
+
+Deno.test("merge warns instead of claiming success when GitLab has not finished the merge", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({ iid: 10, state: "opened", labels: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+  try {
+    const { context, getLogsByLevel, getWrittenResources } =
+      createModelTestContext({ globalArgs: TEST_GLOBAL_ARGS });
+    await model.methods.merge.execute(
+      { project: "org/repo", iid: 10, squash: false },
+      context as any,
+    );
+    assertEquals((getWrittenResources()[0].data as any).state, "opened");
+    assertEquals(getLogsByLevel("warning").length, 1);
+    assertEquals(
+      getLogsByLevel("info").some((l: any) => l.message.includes("Merged MR")),
+      false,
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -11,5 +11,10 @@ release that records `mrDiff.diffRefs` (published separately) provides the
 reviewed head as `mrDiff.diffRefs.headSha`; snapshots taken without it have no
 head to pass.
 
+**Changed:** When GitLab accepts a merge but has not finished it (the returned
+MR is not `merged`), `merge` logs a warning with the reported state instead of
+"Merged MR". GitLab can still reject such a merge in the background, for example
+on a push that lands in between, so check the stored `state`.
+
 **Upgrade note:** No changes to existing schemas. The model version moves to
 2026.12.09.1 with an identity upgrade.
