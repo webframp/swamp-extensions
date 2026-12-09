@@ -4475,7 +4475,6 @@ Deno.test("merge rejects an abbreviated or non-hex sha", () => {
     sha: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
   });
   assertEquals(upper.success, true);
-  assertEquals(upper.data?.sha, "abcdef0123456789abcdef0123456789abcdef01");
 });
 
 Deno.test("add_mr_note uses note-specific instance name via GraphQL", async () => {
@@ -9154,4 +9153,41 @@ Deno.test("merge warns instead of claiming success when GitLab has not finished 
   } finally {
     globalThis.fetch = original;
   }
+});
+
+Deno.test("merge sends an upper-case sha lower-case", async () => {
+  const original = globalThis.fetch;
+  let sent: Record<string, unknown> | undefined;
+  globalThis.fetch = (_input: any, init?: any) => {
+    sent = JSON.parse(init.body);
+    return Promise.resolve(
+      new Response(JSON.stringify({ iid: 10, state: "merged", labels: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  };
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.merge.execute(
+      {
+        project: "org/repo",
+        iid: 10,
+        squash: false,
+        sha: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+      },
+      context as any,
+    );
+    assertEquals(sent?.sha, "abcdef0123456789abcdef0123456789abcdef01");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("merge arguments convert to JSON Schema with sha documented", async () => {
+  const { z } = await import("npm:zod@4.6.7");
+  const schema = z.toJSONSchema(model.methods.merge.arguments) as any;
+  assertEquals(schema.properties.sha.type, "string");
 });

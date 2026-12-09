@@ -6160,9 +6160,6 @@ export const model = {
             /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/,
             "sha must be a full 40- or 64-character hex commit SHA",
           )
-          // GitLab compares the value to the head SHA as an exact string, and
-          // its SHAs are lowercase.
-          .transform((sha) => sha.toLowerCase())
           .optional()
           .describe(
             "Expected source branch head. GitLab refuses the merge (409) when the branch has moved, so commits pushed after a review are never merged unreviewed.",
@@ -6178,6 +6175,8 @@ export const model = {
           ctx.globalArgs.token,
         );
         const body: Record<string, unknown> = { squash: args.squash };
+        // GitLab compares sha to the head as an exact string, and its SHAs
+        // are lowercase.
         if (args.sha !== undefined) body.sha = args.sha.toLowerCase();
         const raw = await client.put(
           args.project,
