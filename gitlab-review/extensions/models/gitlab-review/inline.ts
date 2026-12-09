@@ -294,9 +294,9 @@ async function writeLineDraft(
       previousHead !== headSha
     ) {
       throw new Error(
-        `${label}: the draft was written at ${previousHead} but mrDiff is now at ${
-          headSha ?? "none"
-        }; review the new diff and pass its head as expectedHeadSha`,
+        headSha === null
+          ? `${label}: the draft was written at ${previousHead} but mrDiff records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
+          : `${label}: the draft was written at ${previousHead} but mrDiff is now at ${headSha}; review the new diff and pass its head as expectedHeadSha`,
       );
     }
   }
@@ -655,7 +655,7 @@ export const extension = {
           if (!draft.headSha) {
             throw new Error(
               `${label}: the draft records no head SHA — re-run get_mr_diff and ` +
-                "store the draft again with edit_line_comments",
+                "store the draft again with edit_line_comments, passing its head as expectedHeadSha",
             );
           }
           const inlineReview =

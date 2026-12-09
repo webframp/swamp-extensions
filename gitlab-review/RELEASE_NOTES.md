@@ -45,7 +45,10 @@ moved. An approval is unbound only when neither the draft nor the snapshot
 records a head. `analyze`, `edit_draft`, `analyze_line_comments`, and
 `edit_line_comments` accept an optional `expectedHeadSha`, the head the caller
 read, and fail if the snapshot has moved past it. `edit_draft` and
-`edit_line_comments` without it keep the head the existing draft recorded.
+`edit_line_comments` without it keep the head the existing draft recorded, and
+now fail if the snapshot has moved past it; `edit_draft` used to always succeed.
+`analyze` and `analyze_line_comments` bind what they are given to the current
+head.
 
 **Changed:** `post_inline_review` fails, before posting anything, when a
 position it already posted at the same head now has a different body. Before, it
@@ -64,7 +67,7 @@ API paths. `post_inline_review` errors now start with
 position for a comment on a renamed file. It now sends the file's old path.
 
 **Upgrade note:** Additive only. `mrDiff` gains an optional `diffRefs` field,
-`reviewDraft` and `lineCommentDraft` an optional `headSha`, and `inlineReview`
-entries an optional `bodyHash`. New resources: `headSha`, `lineCommentDraft`,
-`discussionReply`, `discussions`, `approvals`. The model version moves to
-2026.12.09.1 with an identity upgrade.
+`reviewDraft` an optional `headSha`, and `inlineReview` entries an optional
+`bodyHash`. New resources: `headSha`, `lineCommentDraft`, `discussionReply`,
+`discussions`, `approvals`. The model version moves to 2026.12.09.1 with an
+identity upgrade.

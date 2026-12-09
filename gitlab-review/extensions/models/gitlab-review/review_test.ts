@@ -1672,12 +1672,25 @@ Deno.test("edit_draft without expectedHeadSha will not rebind a draft to a newer
     Error,
     "pass its head as expectedHeadSha",
   );
+  // The documented recovery: name the new head, which rebinds the draft.
+  await model.methods.edit_draft.execute(
+    {
+      project: "group/repo",
+      iid: 1,
+      body: "revised for B",
+      expectedHeadSha: "b-head",
+    },
+    context as any,
+  );
   // analyze starts a fresh draft, as a new workflow run after a push does.
   await model.methods.analyze.execute(
     { project: "group/repo", iid: 1, body: "Placeholder" },
     context as any,
   );
-  assertEquals((getWrittenResources()[0].data as any).headSha, "b-head");
+  assertEquals(
+    getWrittenResources().map((r) => (r.data as any).headSha),
+    ["b-head", "b-head"],
+  );
 });
 
 Deno.test("post_review approve names a non-array versions response", async () => {

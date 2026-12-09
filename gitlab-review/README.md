@@ -98,7 +98,8 @@ rejects an `expectedHeadSha` other than the one the current snapshot recorded,
 and one that is no longer the MR's live head. So a push after the draft was
 written fails the post, even if `get_mr_diff` has run again since. After a push,
 re-run `get_mr_diff`, review the new diff, and store the draft again with
-`edit_line_comments`; `get_head_sha` alone refreshes nothing.
+`edit_line_comments`, passing the new `mrDiff.diffRefs.headSha` as
+`expectedHeadSha`; `get_head_sha` alone refreshes nothing.
 
 `post_inline_review` skips a position it already posted at the same head. If
 that position's body has changed since, it fails before posting anything rather
@@ -320,11 +321,13 @@ snapshot's head in `reviewDraft`. Pass the head you read,
 `edit_draft` and `edit_line_comments` called without `expectedHeadSha` keep the
 head the existing draft recorded, and fail if the snapshot has moved past it, so
 a revision never silently rebinds a draft to unreviewed code. `analyze` and
-`analyze_line_comments` start a fresh draft at the current head. `post_review`
-with `action: approve` fails before posting anything when that head differs from
-the current snapshot's or from the MR's live head, and sends the head to GitLab
-as `sha`, so GitLab itself refuses (409) a head that moves in between.
-`approve_mr` sends the snapshot's head the same way.
+`analyze_line_comments` start a fresh draft and bind whatever they are given to
+the current head, so use them for placeholders and first drafts, and pass
+`expectedHeadSha` when the content was written against a diff you read.
+`post_review` with `action: approve` fails before posting anything when that
+head differs from the current snapshot's or from the MR's live head, and sends
+the head to GitLab as `sha`, so GitLab itself refuses (409) a head that moves in
+between. `approve_mr` sends the snapshot's head the same way.
 
 ```yaml
 - name: analyze-lines
@@ -385,7 +388,8 @@ I approve.
 ```
 Read the current review draft for myorg/myapp MR !42. The tone is too
 formal in the third paragraph. Rewrite that section to be more direct,
-then store via edit_draft with expectedHeadSha set to the draft's headSha.
+then store via edit_draft with expectedHeadSha set to the draft's headSha
+(omit it if the draft has none).
 ```
 
 ### Post after review

@@ -256,9 +256,9 @@ async function draftHeadSha(
     previousHeadSha && previousHeadSha !== headSha
   ) {
     throw new Error(
-      `${label}: the draft was written at ${previousHeadSha} but mrDiff is now at ${
-        headSha ?? "none"
-      }; review the new diff and pass its head as expectedHeadSha`,
+      headSha === null
+        ? `${label}: the draft was written at ${previousHeadSha} but mrDiff records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
+        : `${label}: the draft was written at ${previousHeadSha} but mrDiff is now at ${headSha}; review the new diff and pass its head as expectedHeadSha`,
     );
   }
   if (expectedHeadSha !== undefined && expectedHeadSha !== headSha) {
@@ -1026,7 +1026,7 @@ export const model = {
             : null;
           if (draftHead && snapshotHead && draftHead !== snapshotHead) {
             throw new Error(
-              `${label}: the review draft was written at ${draftHead} but mrDiff is now at ${snapshotHead}; review the new diff and revise with edit_draft`,
+              `${label}: the review draft was written at ${draftHead} but mrDiff is now at ${snapshotHead}; review the new diff and revise with edit_draft, passing mrDiff.diffRefs.headSha as expectedHeadSha`,
             );
           }
           approveSha = draftHead ?? snapshotHead;

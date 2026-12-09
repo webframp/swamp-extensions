@@ -1051,13 +1051,18 @@ Deno.test("edit_line_comments without expectedHeadSha will not rebind a draft to
       "pass its head as expectedHeadSha",
     );
   }
+  // The documented recovery: name the new head, which rebinds the draft.
+  await method("edit_line_comments").execute(
+    { project, iid, comments: [comment(1)], expectedHeadSha: "head" },
+    context,
+  );
   // analyze_line_comments starts a fresh draft at the current head.
   await method("analyze_line_comments").execute(
     { project, iid, comments: [] },
     context,
   );
   assertEquals(
-    (getWrittenResources()[0].data as { headSha: string }).headSha,
-    "head",
+    getWrittenResources().map((r) => (r.data as { headSha: string }).headSha),
+    ["head", "head"],
   );
 });
