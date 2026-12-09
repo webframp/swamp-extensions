@@ -4350,6 +4350,118 @@ Deno.test("merge throws on error message in response body", async () => {
   }
 });
 
+Deno.test("merge sends sha so GitLab only merges the expected head", async () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const original = globalThis.fetch;
+  let sent: Record<string, unknown> | undefined;
+  globalThis.fetch = (_input: any, init?: any) => {
+    sent = JSON.parse(init.body);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          iid: 10,
+          title: "Merged MR",
+          state: "merged",
+          author: { username: "dev" },
+          source_branch: "feature",
+          target_branch: "main",
+          draft: false,
+          created_at: "2026-06-10T00:00:00Z",
+          updated_at: "2026-06-10T00:00:00Z",
+          labels: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+  };
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.merge.execute(
+      { project: "org/repo", iid: 10, squash: false, sha },
+      context as any,
+    );
+    assertEquals(sent, { squash: false, sha });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("merge without sha sends only squash", async () => {
+  const original = globalThis.fetch;
+  let sent: Record<string, unknown> | undefined;
+  globalThis.fetch = (_input: any, init?: any) => {
+    sent = JSON.parse(init.body);
+    return Promise.resolve(
+      new Response(JSON.stringify({ iid: 10, state: "merged", labels: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  };
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.merge.execute(
+      { project: "org/repo", iid: 10, squash: true },
+      context as any,
+    );
+    assertEquals(sent, { squash: true });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("merge fails when the source branch moved past sha", async () => {
+  const restore = mockFetch({
+    "PUT /api/v4/projects/org%2Frepo/merge_requests/10/merge": {
+      status: 409,
+      body: { message: "SHA does not match HEAD of source branch" },
+    },
+  });
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.merge.execute(
+          {
+            project: "org/repo",
+            iid: 10,
+            squash: false,
+            sha: "0123456789abcdef0123456789abcdef01234567",
+          },
+          context as any,
+        ),
+      Error,
+      "409",
+    );
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("merge rejects an abbreviated or non-hex sha", () => {
+  const args = model.methods.merge.arguments;
+  assertEquals(
+    args.safeParse({ project: "org/repo", iid: 10, sha: "0123456" }).success,
+    false,
+  );
+  assertEquals(
+    args.safeParse({ project: "org/repo", iid: 10, sha: "Z".repeat(40) })
+      .success,
+    false,
+  );
+  assertEquals(
+    args.safeParse({ project: "org/repo", iid: 10, sha: "a".repeat(64) })
+      .success,
+    true,
+  );
+});
+
 Deno.test("add_mr_note uses note-specific instance name via GraphQL", async () => {
   let callCount = 0;
   const original = globalThis.fetch;
