@@ -1404,7 +1404,7 @@ Deno.test("approve_mr binds the approval to the head get_mr_diff recorded", asyn
  * `draftHead`, and GitLab reporting `liveHead`. Records every request.
  */
 function postReviewApproveFixture(opts: {
-  snapshotHead: string;
+  snapshotHead: string | null;
   draftHead: string | null;
   liveHead: string;
 }) {
@@ -1452,7 +1452,9 @@ function postReviewApproveFixture(opts: {
         iid: 1,
         state: "opened",
         diffs: [],
-        diffRefs: { baseSha: "b", startSha: "s", headSha: opts.snapshotHead },
+        diffRefs: opts.snapshotHead === null
+          ? null
+          : { baseSha: "b", startSha: "s", headSha: opts.snapshotHead },
       },
       "reviewDraft-group%2Frepo-1": {
         project: "group/repo",
@@ -1542,5 +1544,76 @@ Deno.test("analyze and edit_draft record the snapshot head in the draft", async 
   assertEquals(
     getWrittenResources().map((r) => (r.data as any).headSha),
     ["h", "h"],
+  );
+});
+
+Deno.test("post_review approve falls back to the snapshot head for a draft without one", async () => {
+  const f = postReviewApproveFixture({
+    snapshotHead: "h",
+    draftHead: null,
+    liveHead: "pushed",
+  });
+  try {
+    await assertRejects(() => f.run(), Error, "nothing was posted");
+    assertEquals(f.calls.some((c) => c.url.includes("/api/graphql")), false);
+  } finally {
+    f.restore();
+  }
+});
+
+Deno.test("post_review approve uses the draft head when the snapshot has no diffRefs", async () => {
+  const f = postReviewApproveFixture({
+    snapshotHead: null,
+    draftHead: "h",
+    liveHead: "h",
+  });
+  try {
+    await f.run();
+    const approve = f.calls.find((c) => c.url.endsWith("/approve"));
+    assertEquals(approve?.body, JSON.stringify({ sha: "h" }));
+  } finally {
+    f.restore();
+  }
+});
+
+Deno.test("edit_draft rejects an expectedHeadSha the snapshot has moved past", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      "mrDiff-group%2Frepo-1": {
+        state: "opened",
+        diffs: [],
+        diffRefs: { baseSha: "b", startSha: "s", headSha: "b-head" },
+      },
+    },
+  });
+  for (const name of ["analyze", "edit_draft"] as const) {
+    await assertRejects(
+      () =>
+        model.methods[name].execute(
+          {
+            project: "group/repo",
+            iid: 1,
+            body: "about A",
+            expectedHeadSha: "a-head",
+          },
+          context as any,
+        ),
+      Error,
+      "is not the mrDiff snapshot's head",
+    );
+  }
+  await model.methods.edit_draft.execute(
+    {
+      project: "group/repo",
+      iid: 1,
+      body: "about B",
+      expectedHeadSha: "b-head",
+    },
+    context as any,
+  );
+  assertEquals(
+    getWrittenResources().map((r) => (r.data as any).headSha),
+    ["b-head"],
   );
 });

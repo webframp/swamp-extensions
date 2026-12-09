@@ -44,8 +44,8 @@ globalArguments:
 | Method                  | Description                                            | Inputs                                                                  |
 | ----------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
 | `get_mr_diff`           | Fetch MR metadata and file diffs                       | `project`, `iid`                                                        |
-| `analyze`               | Store a review draft                                   | `project`, `iid`, `body`                                                |
-| `edit_draft`            | Revise draft (new version, history retained)           | `project`, `iid`, `body`                                                |
+| `analyze`               | Store a review draft                                   | `project`, `iid`, `body`, `expectedHeadSha?`                            |
+| `edit_draft`            | Revise draft (new version, history retained)           | `project`, `iid`, `body`, `expectedHeadSha?`                            |
 | `update_review`         | Edit an existing MR comment in place                   | `project`, `iid`, `noteId`                                              |
 | `approve_mr`            | Approve MR without commenting                          | `project`, `iid`                                                        |
 | `unapprove_mr`          | Remove approval (request changes)                      | `project`, `iid`                                                        |
@@ -54,8 +54,8 @@ globalArguments:
 | `post_discussion`       | Open a general resolvable thread (no diff position)    | `project`, `iid`, `body`                                                |
 | `post_inline_review`    | Post SHA-bound, changed-line-validated inline comments | `project`, `iid`, `expectedHeadSha`, `comments`, `action`               |
 | `get_head_sha`          | Fetch the MR's head/base/start SHAs                    | `project`, `iid`                                                        |
-| `analyze_line_comments` | Store a draft of file/line comments                    | `project`, `iid`, `comments`                                            |
-| `edit_line_comments`    | Replace the line-comment draft (new version)           | `project`, `iid`, `comments`                                            |
+| `analyze_line_comments` | Store a draft of file/line comments                    | `project`, `iid`, `comments`, `expectedHeadSha?`                        |
+| `edit_line_comments`    | Replace the line-comment draft (new version)           | `project`, `iid`, `comments`, `expectedHeadSha?`                        |
 | `post_line_comments`    | Post the line-comment draft via `post_inline_review`   | `project`, `iid`, `action`                                              |
 | `reply_to_discussion`   | Reply to a thread, optionally resolve or reopen it     | `project`, `iid`, `discussionId`, `body`, `resolved?`                   |
 | `get_discussions`       | Read threads (≤5000, sets `truncated`) with notes      | `project`, `iid`, `noteIds?`                                            |
@@ -312,11 +312,14 @@ and post it after. An agent fills the draft with `edit_line_comments` while the
 workflow waits. Post the line comments before `post_review`:
 `post_line_comments` fails if the MR was pushed to while the workflow waited,
 even when the draft is empty, and that failure stops `post_review`. `analyze`
-and `edit_draft` record the snapshot's head in `reviewDraft`. `post_review` with
-`action: approve` fails before posting anything when that head differs from the
-current snapshot's or from the MR's live head, and sends the head to GitLab as
-`sha`, so GitLab itself refuses (409) a head that moves in between. `approve_mr`
-sends the snapshot's head the same way.
+and `edit_draft` record the snapshot's head in `reviewDraft`. Pass the head you
+read, `mrDiff.diffRefs.headSha`, as `expectedHeadSha` to `analyze`,
+`edit_draft`, `analyze_line_comments`, and `edit_line_comments`: the write fails
+if `get_mr_diff` has since moved the snapshot to a head you did not read.
+`post_review` with `action: approve` fails before posting anything when that
+head differs from the current snapshot's or from the MR's live head, and sends
+the head to GitLab as `sha`, so GitLab itself refuses (409) a head that moves in
+between. `approve_mr` sends the snapshot's head the same way.
 
 ```yaml
 - name: analyze-lines
@@ -358,17 +361,14 @@ agent session. Here are prompts for driving the full cycle:
 
 ```
 Review MR !42 in myorg/myapp. Run the mr-review workflow, then when it
-suspends at the approval gate, read the diff data, generate a review using
-the voice profile, store it via edit_draft, and tell me when it's ready
-for my approval.
+suspends at the approval gate, read the diff data, generate a review using the voice profile, store it via edit_draft with expectedHeadSha set to the diff's diffRefs.headSha, and tell me when it's ready for my approval.
 ```
 
 ### Quick review (no workflow, direct methods)
 
 ```
 Fetch the diff for myorg/myapp MR !2, review the code changes,
-write your review following the voice profile, and store it via edit_draft.
-Do not post until I approve.
+write your review following the voice profile, and store it via edit_draft with expectedHeadSha set to the diff's diffRefs.headSha. Do not post until I approve.
 ```
 
 ### Revise a draft

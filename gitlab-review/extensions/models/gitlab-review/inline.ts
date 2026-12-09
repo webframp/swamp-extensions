@@ -173,20 +173,30 @@ type GitLabNote = {
   };
 };
 
+/**
+ * A thread's resolved state as GitLab defines it: resolved only when every
+ * resolvable note is; null when no note is resolvable.
+ */
+function threadResolved(
+  notes: Array<{ resolvable?: boolean; resolved?: boolean }>,
+): boolean | null {
+  const resolvable = notes.filter((n) => n.resolvable);
+  return resolvable.length > 0
+    ? resolvable.every((n) => n.resolved === true)
+    : null;
+}
+
 /** Maps a GitLab discussion to the stored shape. */
 function toDiscussion(
   raw: { id: string; notes?: GitLabNote[] },
 ): z.infer<typeof Discussion> {
   const notes = raw.notes ?? [];
-  // GitLab treats a thread as resolved only when every resolvable note is.
-  const resolvable = notes.filter((n) => n.resolvable);
+  const resolved = threadResolved(notes);
   const position = notes[0]?.position;
   return {
     discussionId: raw.id,
-    resolvable: resolvable.length > 0,
-    resolved: resolvable.length > 0
-      ? resolvable.every((n) => n.resolved === true)
-      : null,
+    resolvable: resolved !== null,
+    resolved,
     position: position
       ? {
         newPath: position.new_path ?? null,
@@ -213,7 +223,7 @@ function toDiscussion(
  */
 async function writeLineDraft(
   method: string,
-  args: MrArgs & { comments: LineComment[] },
+  args: MrArgs & { comments: LineComment[]; expectedHeadSha?: string },
   context: Ctx,
 ) {
   const label = `${method} ${args.project}!${args.iid}`;
@@ -228,6 +238,15 @@ async function writeLineDraft(
     const diffRefs = snapshot?.diffRefs as { headSha?: unknown } | null;
     if (typeof diffRefs?.headSha === "string" && diffRefs.headSha) {
       headSha = diffRefs.headSha;
+    }
+    if (
+      args.expectedHeadSha !== undefined && args.expectedHeadSha !== headSha
+    ) {
+      throw new Error(
+        `${label}: expectedHeadSha ${args.expectedHeadSha} is not the mrDiff snapshot's head (${
+          headSha ?? "none"
+        }); re-read the diff from get_mr_diff and review again`,
+      );
     }
   } else {
     const snapshot = await context.readResource(
@@ -247,6 +266,15 @@ async function writeLineDraft(
       );
     }
     headSha = diffRefs.headSha;
+    // Check the head before the lines, so comments written against an older
+    // head are reported as that, not as unchanged lines.
+    if (
+      args.expectedHeadSha !== undefined && args.expectedHeadSha !== headSha
+    ) {
+      throw new Error(
+        `${label}: expectedHeadSha ${args.expectedHeadSha} is not the mrDiff snapshot's head (${headSha}); re-read the diff from get_mr_diff and review again`,
+      );
+    }
     try {
       validateComments(snapshot, args.comments);
     } catch (err) {
@@ -465,9 +493,12 @@ export const extension = {
           "the mrDiff snapshot, so run get_mr_diff first.",
         arguments: MrArgs.extend({
           comments: LineComments.describe("File/line-anchored comments"),
+          expectedHeadSha: z.string().min(1).optional().describe(
+            "Head SHA the comments were written against (mrDiff.diffRefs.headSha as read); the write fails if the snapshot has moved on",
+          ),
         }),
         execute: async (
-          args: MrArgs & { comments: LineComment[] },
+          args: MrArgs & { comments: LineComment[]; expectedHeadSha?: string },
           context: Ctx,
         ) => {
           const handle = await writeLineDraft(
@@ -494,9 +525,12 @@ export const extension = {
           comments: LineComments.describe(
             "Updated file/line-anchored comments",
           ),
+          expectedHeadSha: z.string().min(1).optional().describe(
+            "Head SHA the comments were written against (mrDiff.diffRefs.headSha as read); the write fails if the snapshot has moved on",
+          ),
         }),
         execute: async (
-          args: MrArgs & { comments: LineComment[] },
+          args: MrArgs & { comments: LineComment[]; expectedHeadSha?: string },
           context: Ctx,
         ) => {
           const handle = await writeLineDraft(
@@ -571,9 +605,12 @@ export const extension = {
                   }/merge_requests/${args.iid}/versions`,
                 ),
               );
-              const liveHead = Array.isArray(versions)
-                ? versions[0]?.head_commit_sha
-                : undefined;
+              if (!Array.isArray(versions)) {
+                throw new Error(
+                  `${label}: expected an array of MR diff versions`,
+                );
+              }
+              const liveHead = versions[0]?.head_commit_sha;
               if (snapshotHead === undefined || snapshotHead === null) {
                 throw new Error(
                   `${label}: no mrDiff snapshot with a head SHA (it may have expired) — ` +
@@ -752,14 +789,7 @@ export const extension = {
               { method: "PUT" },
             ),
           );
-          // Same rule as get_discussions: resolved only when every resolvable
-          // note is.
-          const resolvableNotes = (discussion.notes ?? []).filter((n) =>
-            n.resolvable
-          );
-          const resolved = resolvableNotes.length > 0
-            ? resolvableNotes.every((n) => n.resolved === true)
-            : null;
+          const resolved = threadResolved(discussion.notes ?? []);
           if (resolved !== args.resolved) {
             throw new Error(
               `${label}: thread ${args.discussionId} resolved=${resolved}, expected ${args.resolved}`,
@@ -841,7 +871,9 @@ export const extension = {
           const raw: Array<{ id: string; notes?: GitLabNote[] }> = [];
           let page = 1;
           let truncated = false;
-          for (;;) {
+          // Bounded by request count as well as the page check below, so a
+          // header that never advances cannot loop forever.
+          for (let requests = 0; requests < MAX_DISCUSSION_PAGES; requests++) {
             const response = await request(
               context,
               label,

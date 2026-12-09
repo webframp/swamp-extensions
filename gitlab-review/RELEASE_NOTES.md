@@ -41,7 +41,10 @@ taken by an earlier version have no `diffRefs` and keep the old behavior until
 `action: approve` fails before posting the note when that head differs from the
 current snapshot or the MR's live head, and sends it to GitLab as `sha`;
 `approve_mr` sends the snapshot's head. GitLab refuses (409) a head that has
-moved. Snapshots and drafts without a head approve as before.
+moved. An approval is unbound only when neither the draft nor the snapshot
+records a head. `analyze`, `edit_draft`, `analyze_line_comments`, and
+`edit_line_comments` accept an optional `expectedHeadSha`, the head the caller
+read, and fail if the snapshot has moved past it.
 
 **Changed:** `post_inline_review` fails, before posting anything, when a
 position it already posted at the same head now has a different body. Before, it

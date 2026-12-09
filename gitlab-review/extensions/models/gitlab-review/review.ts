@@ -234,6 +234,30 @@ async function snapshotHeadSha(
 }
 
 /**
+ * Head to record in a review draft: the snapshot's. When the caller says which
+ * head it reviewed (`expectedHeadSha`), a snapshot that has moved on since, for
+ * example because get_mr_diff ran again concurrently, fails the write instead
+ * of binding the draft to code nobody read.
+ */
+async function draftHeadSha(
+  label: string,
+  context: ModelContext,
+  project: string,
+  iid: number,
+  expectedHeadSha: string | undefined,
+): Promise<string | null> {
+  const headSha = await snapshotHeadSha(context, project, iid);
+  if (expectedHeadSha !== undefined && expectedHeadSha !== headSha) {
+    throw new Error(
+      `${label}: expectedHeadSha ${expectedHeadSha} is not the mrDiff snapshot's head (${
+        headSha ?? "none"
+      }); re-read the diff from get_mr_diff and review again`,
+    );
+  }
+  return headSha;
+}
+
+/**
  * Request body for POST /approve. With a reviewed head, GitLab is given that
  * `sha` and refuses (409) to approve a head that has moved since, so a push
  * after review cannot be approved unseen. Without one (snapshots from before
@@ -689,9 +713,17 @@ export const model = {
         project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Review comment body (markdown)"),
+        expectedHeadSha: z.string().min(1).optional().describe(
+          "Head SHA the body was written against (mrDiff.diffRefs.headSha as read); the write fails if the snapshot has moved on",
+        ),
       }),
       execute: async (
-        args: { project: string; iid: number; body: string },
+        args: {
+          project: string;
+          iid: number;
+          body: string;
+          expectedHeadSha?: string;
+        },
         context: ModelContext,
       ) => {
         const startMs = Date.now();
@@ -699,7 +731,13 @@ export const model = {
           project: args.project,
           iid: args.iid,
           body: args.body,
-          headSha: await snapshotHeadSha(context, args.project, args.iid),
+          headSha: await draftHeadSha(
+            `analyze ${args.project}!${args.iid}`,
+            context,
+            args.project,
+            args.iid,
+            args.expectedHeadSha,
+          ),
           createdAt: new Date().toISOString(),
         };
         const handle = await context.writeResource(
@@ -728,9 +766,17 @@ export const model = {
         project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Updated review comment body (markdown)"),
+        expectedHeadSha: z.string().min(1).optional().describe(
+          "Head SHA the body was written against (mrDiff.diffRefs.headSha as read); the write fails if the snapshot has moved on",
+        ),
       }),
       execute: async (
-        args: { project: string; iid: number; body: string },
+        args: {
+          project: string;
+          iid: number;
+          body: string;
+          expectedHeadSha?: string;
+        },
         context: ModelContext,
       ) => {
         const startMs = Date.now();
@@ -738,7 +784,13 @@ export const model = {
           project: args.project,
           iid: args.iid,
           body: args.body,
-          headSha: await snapshotHeadSha(context, args.project, args.iid),
+          headSha: await draftHeadSha(
+            `edit_draft ${args.project}!${args.iid}`,
+            context,
+            args.project,
+            args.iid,
+            args.expectedHeadSha,
+          ),
           createdAt: new Date().toISOString(),
         };
         const handle = await context.writeResource(

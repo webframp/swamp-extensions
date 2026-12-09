@@ -939,3 +939,73 @@ Deno.test("get_discussions caps noteIds at 1000", () => {
     false,
   );
 });
+
+Deno.test("edit_line_comments rejects an expectedHeadSha the snapshot has moved past", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: { [key("mrDiff")]: mrDiff },
+  });
+  for (const comments of [[comment(1)], []]) {
+    await assertRejects(
+      () =>
+        method("edit_line_comments").execute(
+          { project, iid, comments, expectedHeadSha: "older" },
+          context,
+        ),
+      Error,
+      "is not the mrDiff snapshot's head",
+    );
+  }
+  await method("edit_line_comments").execute(
+    { project, iid, comments: [comment(1)], expectedHeadSha: "head" },
+    context,
+  );
+  assertEquals(getWrittenResources().length, 1);
+});
+
+Deno.test("reply_to_discussion fails when GitLab leaves a resolvable note unresolved", async () => {
+  const { context } = createModelTestContext({ globalArgs });
+  await withFetch(
+    (_url, init) =>
+      init?.method === "PUT"
+        ? json({
+          notes: [
+            { resolvable: true, resolved: true },
+            { resolvable: true, resolved: false },
+          ],
+        })
+        : json({ id: 9 }),
+    async () => {
+      await assertRejects(
+        () =>
+          method("reply_to_discussion").execute(
+            { project, iid, discussionId: DID, body: "done", resolved: true },
+            context,
+          ),
+        Error,
+        "resolved=false, expected true",
+      );
+    },
+  );
+});
+
+Deno.test("post_line_comments with an empty draft names a non-array versions response", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: mrDiff,
+      [key("lineCommentDraft")]: { comments: [], headSha: "head" },
+    },
+  });
+  await withFetch(() => json({}), async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "comment" },
+          context,
+        ),
+      Error,
+      "expected an array of MR diff versions",
+    );
+  });
+});
