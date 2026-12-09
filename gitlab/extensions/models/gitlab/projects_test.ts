@@ -4415,12 +4415,20 @@ Deno.test("merge without sha sends only squash", async () => {
 });
 
 Deno.test("merge fails when the source branch moved past sha", async () => {
-  const restore = mockFetch({
-    "PUT /api/v4/projects/org%2Frepo/merge_requests/10/merge": {
-      status: 409,
-      body: { message: "SHA does not match HEAD of source branch" },
-    },
-  });
+  const original = globalThis.fetch;
+  let sent: Record<string, unknown> | undefined;
+  globalThis.fetch = (_input: any, init?: any) => {
+    sent = JSON.parse(init.body);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({ message: "SHA does not match HEAD of source branch" }),
+        { status: 409, headers: { "content-type": "application/json" } },
+      ),
+    );
+  };
+  const restore = () => {
+    globalThis.fetch = original;
+  };
   try {
     const { context } = createModelTestContext({
       globalArgs: TEST_GLOBAL_ARGS,
@@ -4439,6 +4447,7 @@ Deno.test("merge fails when the source branch moved past sha", async () => {
       Error,
       "409",
     );
+    assertEquals(sent?.sha, "0123456789abcdef0123456789abcdef01234567");
   } finally {
     restore();
   }
@@ -4460,6 +4469,13 @@ Deno.test("merge rejects an abbreviated or non-hex sha", () => {
       .success,
     true,
   );
+  const upper = args.safeParse({
+    project: "org/repo",
+    iid: 10,
+    sha: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+  });
+  assertEquals(upper.success, true);
+  assertEquals(upper.data?.sha, "abcdef0123456789abcdef0123456789abcdef01");
 });
 
 Deno.test("add_mr_note uses note-specific instance name via GraphQL", async () => {
