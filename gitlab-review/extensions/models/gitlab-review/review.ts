@@ -476,7 +476,7 @@ export const model = {
     {
       toVersion: "2026.12.09.1",
       description:
-        "Additive: optional mrDiff.diffRefs; new headSha, lineCommentDraft, discussionReply, discussions, and approvals resources",
+        "Additive: optional mrDiff.diffRefs and inlineReview bodyHash; new headSha, lineCommentDraft, discussionReply, discussions, and approvals resources",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -524,6 +524,9 @@ export const model = {
             noteId: z.number(),
             path: z.string(),
             newLine: z.number(),
+            bodyHash: z.string().optional().describe(
+              "SHA-256 prefix of the posted body, to detect a later edit",
+            ),
           }),
         ),
         postedAt: z.string(),

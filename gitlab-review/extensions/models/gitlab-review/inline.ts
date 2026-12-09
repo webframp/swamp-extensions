@@ -7,7 +7,8 @@
  *   set of file/line comments, like `analyze` / `edit_draft` do for the body.
  *   Each comment is checked against the `mrDiff` snapshot when it is stored.
  * - `post_line_comments` posts that draft through `post_inline_review` at the
- *   head the `mrDiff` snapshot was taken at. It reads the draft by instance
+ *   head the draft was checked against, so a push after the draft was written
+ *   fails instead of posting on unreviewed code. It reads the draft by instance
  *   name, so edits made out of band at a workflow approval gate are seen
  *   after resume.
  * - `reply_to_discussion` replies to an existing thread and optionally
@@ -42,6 +43,9 @@ const MAX_LINE_COMMENTS = 50;
 /** Discussions are fetched this many per page, for at most MAX_DISCUSSION_PAGES pages. */
 const DISCUSSIONS_PER_PAGE = 100;
 const MAX_DISCUSSION_PAGES = 50;
+
+/** GitLab discussion IDs are 40 lowercase hex characters. */
+const DISCUSSION_ID = /^[0-9a-f]{40}$/;
 
 const instanceName = (spec: string, project: string, iid: number) =>
   `${spec}-${encodeURIComponent(project)}-${iid}`;
@@ -190,21 +194,29 @@ async function writeLineDraft(
   args: MrArgs & { comments: LineComment[] },
   context: Ctx,
 ) {
+  const label = `${method} ${args.project}!${args.iid}`;
+  // An empty draft has nothing to anchor, so it needs no snapshot.
+  let headSha: string | null = null;
   if (args.comments.length > 0) {
     const snapshot = await context.readResource(
       instanceName("mrDiff", args.project, args.iid),
     );
-    if (!snapshot) {
+    if (!snapshot || snapshot.state !== "opened") {
       throw new Error(
-        `${method} ${args.project}!${args.iid}: no mrDiff snapshot — run get_mr_diff first`,
+        `${label}: an mrDiff snapshot of an opened MR is required — run get_mr_diff first`,
       );
     }
+    const diffRefs = snapshot.diffRefs as { headSha?: unknown } | null;
+    if (typeof diffRefs?.headSha !== "string" || !diffRefs.headSha) {
+      throw new Error(
+        `${label}: the mrDiff snapshot has no head SHA — re-run get_mr_diff`,
+      );
+    }
+    headSha = diffRefs.headSha;
     try {
       validateComments(snapshot, args.comments);
     } catch (err) {
-      throw new Error(
-        `${method} ${args.project}!${args.iid}: ${(err as Error).message}`,
-      );
+      throw new Error(`${label}: ${(err as Error).message}`);
     }
   }
   return await context.writeResource(
@@ -214,6 +226,7 @@ async function writeLineDraft(
       project: args.project,
       iid: args.iid,
       comments: args.comments,
+      headSha,
       createdAt: new Date().toISOString(),
     },
   );
@@ -245,6 +258,9 @@ export const extension = {
         project: z.string().describe("Project the merge request belongs to"),
         iid: z.number().describe("Merge request IID"),
         comments: LineComments.describe("File/line-anchored comments"),
+        headSha: z.string().nullable().optional().describe(
+          "Head SHA of the mrDiff snapshot the comments were checked against; null for an empty draft",
+        ),
         createdAt: z.string().describe(
           "Timestamp the draft was created or last edited",
         ),
@@ -468,8 +484,9 @@ export const extension = {
       post_line_comments: {
         description:
           "Post the stored line-comment draft through post_inline_review (SHA-bound, " +
-          "changed-line-validated, idempotent per head SHA) at the head the mrDiff " +
-          "snapshot was taken at. Reads mrDiff and lineCommentDraft by instance name, so " +
+          "changed-line-validated, idempotent per head SHA) at the head the draft was " +
+          "checked against; fails if the MR or the mrDiff snapshot has moved on since. " +
+          "Reads mrDiff and lineCommentDraft by instance name, so " +
           "get_mr_diff and analyze_line_comments/edit_line_comments must run first. An " +
           "empty draft posts nothing with action=comment and is rejected with " +
           "action=request_changes (use unapprove_mr).",
@@ -485,7 +502,7 @@ export const extension = {
           const label = `post_line_comments ${args.project}!${args.iid}`;
           const draft = await context.readResource(
             instanceName("lineCommentDraft", args.project, args.iid),
-          ) as { comments?: LineComment[] } | null;
+          ) as { comments?: LineComment[]; headSha?: string | null } | null;
           if (!draft) {
             throw new Error(
               `${label}: no line comment draft found — run analyze_line_comments first`,
@@ -505,16 +522,10 @@ export const extension = {
             });
             return { dataHandles: [] };
           }
-          const snapshot = await context.readResource(
-            instanceName("mrDiff", args.project, args.iid),
-          );
-          const diffRefs = snapshot?.diffRefs as
-            | { headSha?: string }
-            | null
-            | undefined;
-          if (!diffRefs?.headSha) {
+          if (!draft.headSha) {
             throw new Error(
-              `${label}: the mrDiff snapshot has no head SHA — run get_mr_diff first`,
+              `${label}: the draft records no head SHA — re-run get_mr_diff and ` +
+                "store the draft again with edit_line_comments",
             );
           }
           const inlineReview =
@@ -526,7 +537,10 @@ export const extension = {
             inlineReview.arguments.parse({
               project: args.project,
               iid: args.iid,
-              expectedHeadSha: diffRefs.headSha,
+              // The draft's head, not the current snapshot's: if get_mr_diff
+              // ran again after a push, post_inline_review rejects the
+              // mismatch instead of posting the old comments on new code.
+              expectedHeadSha: draft.headSha,
               comments,
               action: args.action,
             }),
@@ -544,8 +558,8 @@ export const extension = {
           "for the thread (line endings and trailing whitespace ignored). Works on " +
           "closed and merged MRs, so a review's threads can be followed up after merge.",
         arguments: MrArgs.extend({
-          discussionId: z.string().min(1).describe(
-            "ID of the discussion thread to reply to",
+          discussionId: z.string().regex(DISCUSSION_ID).describe(
+            "ID of the discussion thread to reply to (40 hex characters)",
           ),
           body: z.string().min(1).max(20000).refine(
             (s) => s.trim().length > 0,
@@ -564,6 +578,14 @@ export const extension = {
           context: Ctx,
         ) => {
           const label = `reply_to_discussion ${args.project}!${args.iid}`;
+          // Also checked here because callers that invoke execute directly
+          // skip argument validation: "." or ".." would resolve to another
+          // endpoint, and "-" would let two threads share a record name.
+          if (!DISCUSSION_ID.test(args.discussionId)) {
+            throw new Error(
+              `${label}: discussionId must be 40 hex characters, got "${args.discussionId}"`,
+            );
+          }
           const project = encodeURIComponent(args.project);
           const discussionPath =
             `/projects/${project}/merge_requests/${args.iid}/discussions/${
@@ -688,7 +710,12 @@ export const extension = {
           const draft = await context.readResource(
             instanceName("reviewDraft", args.project, args.iid),
           ) as { body?: string } | null;
-          const body = draft?.body?.trim() ?? "";
+          if (!draft) {
+            throw new Error(
+              `check_draft_ready ${args.project}!${args.iid}: no review draft found — run analyze first`,
+            );
+          }
+          const body = draft.body?.trim() ?? "";
           const placeholder = (args.placeholder ?? DRAFT_PLACEHOLDER).trim();
           if (!body || body === placeholder) {
             throw new Error(
@@ -713,9 +740,10 @@ export const extension = {
           "With noteIds, keep only threads containing those notes; the filtered " +
           "snapshot is stored under its own instance name.",
         arguments: MrArgs.extend({
-          noteIds: z.array(z.number().int().positive()).optional().describe(
-            "If set, keep only the threads that contain one of these note IDs",
-          ),
+          noteIds: z.array(z.number().int().positive()).min(1).optional()
+            .describe(
+              "If set, keep only the threads that contain one of these note IDs",
+            ),
         }),
         execute: async (
           args: MrArgs & { noteIds?: number[] },

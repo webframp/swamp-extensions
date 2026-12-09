@@ -88,15 +88,22 @@ Posting an identical body twice on purpose is not possible while the record is
 retained (30 days).
 
 `get_mr_diff` records the head, base, and start SHAs its diff was taken at
-(`diffRefs`). `post_line_comments` posts the stored `lineCommentDraft` through
-`post_inline_review` at that head, so run `get_mr_diff` and
-`analyze_line_comments` first. `post_inline_review` rejects an `expectedHeadSha`
-other than the one the snapshot recorded, so comments checked against one diff
-are never anchored on a later push. After a push, re-run `get_mr_diff` and
-review again; `get_head_sha` alone does not refresh the snapshot.
-`analyze_line_comments` and `edit_line_comments` check each comment against the
-snapshot when the draft is stored, so a duplicate position or an unchanged line
-fails while the draft is being edited, not after approval.
+(`diffRefs`). `analyze_line_comments` and `edit_line_comments` check each
+comment against that snapshot when the draft is stored, and record the
+snapshot's head in the draft. A duplicate position, an unchanged line, a closed
+MR, or a snapshot without `diffRefs` fails while the draft is being edited, not
+after approval. `post_line_comments` posts the draft through
+`post_inline_review` at the head the draft recorded. `post_inline_review`
+rejects an `expectedHeadSha` other than the one the current snapshot recorded,
+and one that is no longer the MR's live head. So a push after the draft was
+written fails the post, even if `get_mr_diff` has run again since. After a push,
+re-run `get_mr_diff`, review the new diff, and store the draft again with
+`edit_line_comments`; `get_head_sha` alone refreshes nothing.
+
+`post_inline_review` skips a position it already posted at the same head. If
+that position's body has changed since, it fails before posting anything rather
+than dropping the edit; change a posted note in GitLab. For a renamed file it
+sends the file's old path as the old side of the position.
 
 `post_line_comments` reads the draft by instance name rather than through
 workflow inputs, so a draft revised with `edit_line_comments` while a workflow
@@ -112,8 +119,11 @@ most `post_inline_review` accepts in one call.
 `reply_to_discussion` skips posting when the body matches the most recent reply
 it recorded for that thread (line endings and trailing whitespace are ignored),
 then applies `resolved` if it is set. The reply is recorded before the thread is
-resolved, so retrying after a failed resolve does not post the reply twice. It
-does not require an open MR, so threads can be followed up after a merge.
+resolved, so retrying after a failed resolve does not post the reply twice. As
+with `post_discussion`, a retry can still post twice if GitLab accepts the reply
+but the response cannot be read; check the thread before retrying.
+`discussionId` must be GitLab's 40-character hex discussion ID. The method does
+not require an open MR, so threads can be followed up after a merge.
 `get_discussions` is read-only and reads at most 5000 threads (50 pages of 100);
 `truncated` is `true` when the MR has more. With `noteIds` it keeps only the
 threads that contain those notes, fails if any note is missing, and stores the
@@ -294,7 +304,10 @@ jobs:
 
 To gate line comments the same way, add steps that store a draft before the gate
 and post it after. An agent fills the draft with `edit_line_comments` while the
-workflow waits:
+workflow waits. Post the line comments before `post_review`:
+`post_line_comments` fails if the MR was pushed to while the workflow waited,
+and that failure must stop `post_review` from approving the new, unreviewed
+head.
 
 ```yaml
 - name: analyze-lines
@@ -308,9 +321,10 @@ workflow waits:
       iid: "${{ inputs.iid }}",
       comments: [],
     }
-# Make approval-gate depend on analyze-lines as well as analyze.
+# Make approval-gate depend on analyze-lines as well as analyze, and
+# post-review depend on post-lines instead of check-draft.
 - name: post-lines
-  dependsOn: [{ step: post-review, condition: { type: succeeded } }]
+  dependsOn: [{ step: check-draft, condition: { type: succeeded } }]
   task:
     type: model_method
     modelIdOrName: mr-reviewer
@@ -321,6 +335,10 @@ workflow waits:
       action: comment,
     }
 ```
+
+To retry after a failed step, resume the suspended or failed run rather than
+starting a new one. A new run's `analyze` and `analyze-lines` steps store fresh
+placeholder drafts over the ones edited at the gate.
 
 ## Driving Reviews from an Agent Harness
 

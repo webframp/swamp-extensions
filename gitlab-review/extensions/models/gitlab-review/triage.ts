@@ -32,6 +32,16 @@ async function request(ctx: Ctx, path: string, init?: RequestInit) {
   }
   return response;
 }
+/** First 16 hex chars of the SHA-256 of the body, normalised like post_discussion. */
+async function bodyHash(body: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(body.replace(/\r\n?/g, "\n").trimEnd()),
+  );
+  return Array.from(new Uint8Array(digest).slice(0, 8))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 export function changedLines(diff: string): Set<number> {
   const lines = new Set<number>();
   let current = 0;
@@ -156,16 +166,47 @@ export const extension = {
             noteId: number;
             path: string;
             newLine: number;
+            bodyHash?: string;
           }
         > = Array.isArray(existing?.discussions)
           ? [...(existing?.discussions as typeof discussions)]
           : [];
-        const posted = new Set(
-          discussions.map((d) => `${d.path}:${d.newLine}`),
+        const posted = new Map(
+          discussions.map((d) => [`${d.path}:${d.newLine}`, d]),
         );
+        // A position already posted at this head is skipped. If its body has
+        // since changed, skipping would drop the edit silently, so fail before
+        // posting anything. Records written before bodyHash existed are skipped
+        // as before.
+        const hashes = new Map<string, string>();
+        for (const comment of args.comments) {
+          const key = `${comment.path}:${comment.newLine}`;
+          hashes.set(key, await bodyHash(comment.body));
+        }
+        const edited = args.comments
+          .map((c) => `${c.path}:${c.newLine}`)
+          .filter((key) => {
+            const previous = posted.get(key)?.bodyHash;
+            return previous !== undefined && previous !== hashes.get(key);
+          });
+        if (edited.length > 0) {
+          throw new Error(
+            `Comment(s) ${
+              edited.join(", ")
+            } were already posted at this head with a different body; edit the posted note in GitLab instead`,
+          );
+        }
+        const files = Array.isArray(snapshot.diffs)
+          ? snapshot.diffs as Record<string, unknown>[]
+          : [];
         for (const comment of args.comments) {
           const key = `${comment.path}:${comment.newLine}`;
           if (posted.has(key)) continue;
+          // For a renamed file the old side has the old path.
+          const file = files.find((f) => f.newPath === comment.path);
+          const oldPath = typeof file?.oldPath === "string" && file.oldPath
+            ? file.oldPath
+            : comment.path;
           const response = await request(
             context,
             `/projects/${project}/merge_requests/${args.iid}/discussions`,
@@ -178,7 +219,7 @@ export const extension = {
                   base_sha: version.base_commit_sha,
                   start_sha: version.start_commit_sha,
                   head_sha: version.head_commit_sha,
-                  old_path: comment.path,
+                  old_path: oldPath,
                   new_path: comment.path,
                   new_line: comment.newLine,
                 },
@@ -194,13 +235,15 @@ export const extension = {
               "GitLab returned an invalid inline discussion response",
             );
           }
-          discussions.push({
+          const record = {
             discussionId: data.id,
             noteId: data.notes[0].id,
             path: comment.path,
             newLine: comment.newLine,
-          });
-          posted.add(key);
+            bodyHash: hashes.get(key)!,
+          };
+          discussions.push(record);
+          posted.set(key, record);
           await context.writeResource("inlineReview", resourceName, {
             project: args.project,
             iid: args.iid,
