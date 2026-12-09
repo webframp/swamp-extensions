@@ -2836,7 +2836,7 @@ type ModelContext = {
 /** GitLab model — read and write projects, issues, MRs, pipelines via GraphQL API (REST fallback for branches and merge accept). */
 export const model = {
   type: "@webframp/gitlab",
-  version: "2026.11.17.1",
+  version: "2026.12.09.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -3093,6 +3093,12 @@ export const model = {
       toVersion: "2026.11.17.1",
       description:
         "retryResult gains optional retriedJobIds, failedRetries, truncated; retry_pipeline now retries failed jobs in downstream pipelines",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.09.1",
+      description:
+        "merge accepts an optional sha that must match the source branch head; no schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -6140,14 +6146,27 @@ export const model = {
     },
 
     merge: {
-      description: "Merge a merge request",
+      description:
+        "Merge a merge request; with sha, only if the source branch head is still that commit. " +
+        "GitLab may finish a merge in the background: the stored state is what it reported, so " +
+        "check it is merged before relying on the merge.",
       arguments: z.object({
         project: z.string().min(1),
         iid: z.number().int().positive(),
         squash: z.boolean().default(false),
+        sha: z
+          .string()
+          .regex(
+            /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/,
+            "sha must be a full 40- or 64-character hex commit SHA",
+          )
+          .optional()
+          .describe(
+            "Expected source branch head. GitLab refuses the merge (409) when the branch has moved, so commits pushed after a review are never merged unreviewed.",
+          ),
       }),
       execute: async (
-        args: { project: string; iid: number; squash: boolean },
+        args: { project: string; iid: number; squash: boolean; sha?: string },
         ctx: ModelContext,
       ) => {
         const startMs = Date.now();
@@ -6155,10 +6174,14 @@ export const model = {
           ctx.globalArgs.host,
           ctx.globalArgs.token,
         );
+        const body: Record<string, unknown> = { squash: args.squash };
+        // GitLab compares sha to the head as an exact string, and its SHAs
+        // are lowercase.
+        if (args.sha !== undefined) body.sha = args.sha.toLowerCase();
         const raw = await client.put(
           args.project,
           `/merge_requests/${args.iid}/merge`,
-          { squash: args.squash },
+          body,
         );
         // GitLab can return 200 with an error message on merge conflicts
         if (raw.message) {
@@ -6181,10 +6204,20 @@ export const model = {
             collectedBy: EXTENSION_NAME,
           },
         );
-        ctx.logger.info("Merged MR !{iid} in {project}", {
-          iid: args.iid,
-          project: args.project,
-        });
+        if (mr.state === "merged") {
+          ctx.logger.info("Merged MR !{iid} in {project}", {
+            iid: args.iid,
+            project: args.project,
+          });
+        } else {
+          // GitLab may accept the merge and finish it in the background,
+          // where it can still fail (for example on a push that lands in
+          // between). The stored state says what GitLab reported.
+          ctx.logger.warn(
+            "Merge of !{iid} in {project} accepted but not complete (state: {state}); check the MR before relying on it",
+            { iid: args.iid, project: args.project, state: mr.state },
+          );
+        }
         return { dataHandles: [handle] };
       },
     },
