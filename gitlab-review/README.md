@@ -108,11 +108,12 @@ sends the file's old path as the old side of the position.
 `post_line_comments` reads the draft by instance name rather than through
 workflow inputs, so a draft revised with `edit_line_comments` while a workflow
 waits at a manual approval step is the one that gets posted. It fails when no
-draft exists. An empty draft posts nothing with `action: comment` and is
-rejected with `action: request_changes`; use `unapprove_mr` to request changes
-without line comments. `check_draft_ready` reads `reviewDraft` the same way and
-fails while the body is empty or equals `placeholder` (default `Placeholder`,
-the body the approval-gate workflow below stores), so a workflow can stop before
+draft exists. An empty draft posts nothing with `action: comment`, but still
+fails if the MR head moved since the draft was stored, and is rejected with
+`action: request_changes`; use `unapprove_mr` to request changes without line
+comments. `check_draft_ready` reads `reviewDraft` the same way and fails while
+the body is empty or equals `placeholder` (default `Placeholder`, the body the
+approval-gate workflow below stores), so a workflow can stop before
 `post_review` posts placeholder text. Drafts hold at most 50 line comments, the
 most `post_inline_review` accepts in one call.
 
@@ -121,14 +122,17 @@ it recorded for that thread (line endings and trailing whitespace are ignored),
 then applies `resolved` if it is set. The reply is recorded before the thread is
 resolved, so retrying after a failed resolve does not post the reply twice. As
 with `post_discussion`, a retry can still post twice if GitLab accepts the reply
-but the response cannot be read; check the thread before retrying.
-`discussionId` must be GitLab's 40-character hex discussion ID. The method does
-not require an open MR, so threads can be followed up after a merge.
-`get_discussions` is read-only and reads at most 5000 threads (50 pages of 100);
-`truncated` is `true` when the MR has more. With `noteIds` it keeps only the
-threads that contain those notes, fails if any note is missing, and stores the
-subset under its own instance name with `noteIds` set, so it never replaces the
-full snapshot.
+but the response cannot be read; check the thread before retrying. Pass
+`repeat: true` to post a body that matches the last recorded reply on purpose,
+such as the same answer in a later review round. `discussionId` must be GitLab's
+40-character hex discussion ID. The method does not require an open MR, so
+threads can be followed up after a merge. `get_discussions` is read-only and
+reads at most 5000 threads (50 pages of 100); `truncated` is `true` when the MR
+has more. Each thread's position keeps both sides (`newPath`/`newLine`,
+`oldPath`/`oldLine`), so threads on removed lines can be located. With `noteIds`
+it keeps only the threads that contain those notes, fails if any note is
+missing, and stores the subset under its own instance name with `noteIds` set,
+so it never replaces the full snapshot.
 
 ## Resources
 
@@ -306,8 +310,10 @@ To gate line comments the same way, add steps that store a draft before the gate
 and post it after. An agent fills the draft with `edit_line_comments` while the
 workflow waits. Post the line comments before `post_review`:
 `post_line_comments` fails if the MR was pushed to while the workflow waited,
-and that failure must stop `post_review` from approving the new, unreviewed
-head.
+even when the draft is empty, and that failure stops `post_review`. `approve_mr`
+and `post_review` also send GitLab the head `get_mr_diff` recorded as `sha`, so
+GitLab itself refuses (409) to approve a head that moved; with `post_review` the
+comment is already posted by then.
 
 ```yaml
 - name: analyze-lines

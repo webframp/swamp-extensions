@@ -15,6 +15,14 @@ const EXTENSION_NAME = "@webframp/gitlab-review";
 // Schemas
 // =============================================================================
 
+/**
+ * A project path or numeric ID. "." and ".." are rejected: encodeURIComponent
+ * leaves dots alone, so the URL parser would collapse them into another path.
+ */
+const ProjectPath = z.string().min(1).refine((p) => !/^\.{1,2}$/.test(p), {
+  message: 'project must not be "." or ".."',
+});
+
 const GlobalArgsSchema = z.object({
   host: z.string().min(1).describe(
     "GitLab hostname (e.g. gitlab.example.com)",
@@ -206,6 +214,27 @@ async function assertMrOpen(
       `MR ${project}!${iid} is ${state}. Cannot post or approve a ${state} MR.`,
     );
   }
+}
+
+/**
+ * Request body for POST /approve. When the mrDiff snapshot recorded the head
+ * it was taken at, GitLab is given that `sha` and refuses (409) to approve a
+ * head that has moved since, so a push after review cannot be approved
+ * unseen. Snapshots from before diffRefs existed approve without it.
+ */
+async function approveBody(
+  context: ModelContext,
+  project: string,
+  iid: number,
+): Promise<RequestInit> {
+  const snapshot = await context.readResource(
+    instanceName("mrDiff", project, iid),
+  );
+  const headSha = (snapshot?.diffRefs as { headSha?: unknown } | null)
+    ?.headSha;
+  return typeof headSha === "string" && headSha
+    ? { method: "POST", body: JSON.stringify({ sha: headSha }) }
+    : { method: "POST" };
 }
 
 async function gitlabFetch(
@@ -540,7 +569,7 @@ export const model = {
       description:
         "Fetch MR metadata via GraphQL and file diffs via REST (raw diff content not available in GraphQL).",
       arguments: z.object({
-        project: z.string().min(1).describe(
+        project: ProjectPath.describe(
           "Project path (e.g. mygroup/myproject)",
         ),
         iid: z.number().int().positive().describe("Merge request IID"),
@@ -649,7 +678,7 @@ export const model = {
         "Store an AI-generated review draft for human review before posting. " +
         "The caller (agent/workflow) provides the analysis text.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Review comment body (markdown)"),
       }),
@@ -687,7 +716,7 @@ export const model = {
         "Replace the current review draft body. Creates a new version " +
         "(previous versions retained per garbageCollection policy).",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Updated review comment body (markdown)"),
       }),
@@ -722,9 +751,11 @@ export const model = {
     },
 
     approve_mr: {
-      description: "Approve a merge request without posting a comment.",
+      description:
+        "Approve a merge request without posting a comment. GitLab refuses the approval " +
+        "if the MR head has moved since get_mr_diff recorded it.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
       }),
       execute: async (
@@ -739,9 +770,7 @@ export const model = {
           host,
           token,
           `/projects/${pid}/merge_requests/${args.iid}/approve`,
-          {
-            method: "POST",
-          },
+          await approveBody(context, args.project, args.iid),
         );
         context.logger.info("Approved MR", {
           project: args.project,
@@ -754,7 +783,7 @@ export const model = {
     unapprove_mr: {
       description: "Remove approval from a merge request (request changes).",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
       }),
       execute: async (
@@ -796,7 +825,7 @@ export const model = {
       description:
         "Edit an existing review comment on a GitLab MR via GraphQL updateNote mutation.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         noteId: z.number().describe("Note ID to update"),
       }),
@@ -866,9 +895,10 @@ export const model = {
     post_review: {
       description:
         "Post the current review draft as a comment via GraphQL createNote, " +
-        "optionally approving or requesting changes (REST).",
+        "optionally approving or requesting changes (REST). An approval is bound to " +
+        "the head get_mr_diff recorded; GitLab refuses it if the MR has moved since.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         action: z
           .enum(["comment", "approve", "request_changes"])
@@ -957,7 +987,7 @@ export const model = {
             host,
             token,
             `/projects/${pid}/merge_requests/${args.iid}/approve`,
-            { method: "POST" },
+            await approveBody(context, args.project, args.iid),
           );
           context.logger.info("Approved MR", {
             project: args.project,
@@ -997,7 +1027,7 @@ export const model = {
         "Post a comment positioned on a specific file/line in an MR diff " +
         "(GitLab REST discussions API — position requires the MR's current diff versions).",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().describe("Comment body (markdown)"),
         newPath: z.string().describe("File path on the new side of the diff"),
@@ -1142,7 +1172,7 @@ export const model = {
         "diff position (GitLab REST discussions API). Skips posting when the " +
         "same body was already posted as a thread on this MR.",
       arguments: z.object({
-        project: z.string().min(1).describe("Project path"),
+        project: ProjectPath.describe("Project path"),
         iid: z.number().int().positive().describe("Merge request IID"),
         body: z.string().min(1).refine((s) => s.trim().length > 0, {
           message: "body must not be blank",

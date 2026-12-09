@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from "npm:zod@4.6.7";
 
+/**
+ * A project path or numeric ID. "." and ".." are rejected: encodeURIComponent
+ * leaves dots alone, so the URL parser would collapse them into another path.
+ */
+const ProjectPath = z.string().min(1).refine((p) => !/^\.{1,2}$/.test(p), {
+  message: 'project must not be "." or ".."',
+});
 const Comment = z.object({
   path: z.string().min(1),
   newLine: z.number().int().positive(),
@@ -18,7 +25,12 @@ type Ctx = {
 const name = (project: string, iid: number) =>
   `mrDiff-${encodeURIComponent(project)}-${iid}`;
 const api = (host: string, path: string) => `https://${host}/api/v4${path}`;
-async function request(ctx: Ctx, path: string, init?: RequestInit) {
+async function request(
+  ctx: Ctx,
+  label: string,
+  path: string,
+  init?: RequestInit,
+) {
   const response = await fetch(api(ctx.globalArgs.host, path), {
     ...init,
     headers: {
@@ -28,9 +40,25 @@ async function request(ctx: Ctx, path: string, init?: RequestInit) {
     },
   });
   if (!response.ok) {
-    throw new Error(`GitLab API ${response.status}: ${await response.text()}`);
+    let body: string;
+    try {
+      body = await response.text();
+    } catch {
+      body = "[unable to read response body]";
+    }
+    throw new Error(`${label}: GitLab API ${response.status}: ${body}`);
   }
   return response;
+}
+async function readJson<T>(label: string, response: Response): Promise<T> {
+  try {
+    return await response.json() as T;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${label}: response was not valid JSON: ${msg}`, {
+      cause: err,
+    });
+  }
 }
 /** First 16 hex chars of the SHA-256 of the body, normalised like post_discussion. */
 async function bodyHash(body: string): Promise<string> {
@@ -100,7 +128,7 @@ export const extension = {
       // Not strict: swamp merges the definition's globalArguments (host, token) into
       // the method arguments before validating them; the default object strips them.
       arguments: z.object({
-        project: z.string().min(1),
+        project: ProjectPath,
         iid: z.number().int().positive(),
         expectedHeadSha: z.string().min(1),
         comments: z.array(Comment).min(1).max(50),
@@ -138,16 +166,24 @@ export const extension = {
         }
         validateComments(snapshot, args.comments);
         const project = encodeURIComponent(args.project);
-        const versions = await (await request(
-          context,
-          `/projects/${project}/merge_requests/${args.iid}/versions`,
-        )).json() as Array<
-          {
+        const label = `post_inline_review ${args.project}!${args.iid}`;
+        const versions = await readJson<
+          Array<{
             base_commit_sha?: string;
             start_commit_sha?: string;
             head_commit_sha?: string;
-          }
-        >;
+          }>
+        >(
+          label,
+          await request(
+            context,
+            label,
+            `/projects/${project}/merge_requests/${args.iid}/versions`,
+          ),
+        );
+        if (!Array.isArray(versions)) {
+          throw new Error(`${label}: expected an array of MR diff versions`);
+        }
         const version = versions[0];
         if (
           !version?.base_commit_sha ||
@@ -193,7 +229,7 @@ export const extension = {
           throw new Error(
             `Comment(s) ${
               edited.join(", ")
-            } were already posted at this head with a different body; edit the posted note in GitLab instead`,
+            } were already posted at this head with a different body. Edit the posted note in GitLab, and restore or remove the entry with edit_line_comments so the rest of the draft can post`,
           );
         }
         const files = Array.isArray(snapshot.diffs)
@@ -209,6 +245,7 @@ export const extension = {
             : comment.path;
           const response = await request(
             context,
+            label,
             `/projects/${project}/merge_requests/${args.iid}/discussions`,
             {
               method: "POST",
@@ -226,10 +263,10 @@ export const extension = {
               }),
             },
           );
-          const data = await response.json() as {
+          const data = await readJson<{
             id?: string;
             notes?: Array<{ id?: number }>;
-          };
+          }>(label, response);
           if (!data.id || !data.notes?.[0]?.id) {
             throw new Error(
               "GitLab returned an invalid inline discussion response",

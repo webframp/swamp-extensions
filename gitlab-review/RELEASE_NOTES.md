@@ -13,12 +13,13 @@ approval gate, in a new `inline.ts` model file:
   the draft recorded, so a push after the draft was written fails the post. It
   reads the draft by instance name, so edits made while a workflow waits at a
   manual approval step are picked up after resume. It fails when no draft
-  exists; an empty draft posts nothing with `action: comment` and is rejected
-  with `action: request_changes`.
+  exists. An empty draft posts nothing with `action: comment` but still fails if
+  the MR head moved, and is rejected with `action: request_changes`.
 - `reply_to_discussion` replies to an existing thread and optionally resolves or
   reopens it. It skips a reply whose body matches the last one it recorded for
-  the thread, including on a retry after the resolve step failed. It works on
-  closed and merged MRs and requires GitLab's 40-character hex discussion ID.
+  the thread, including on a retry after the resolve step failed. `repeat: true`
+  posts a matching body anyway. It works on closed and merged MRs and requires
+  GitLab's 40-character hex discussion ID.
 - `get_discussions` reads the threads on an MR with notes, authors, resolved
   state, and position, optionally narrowed to given note IDs. It reads at most
   5000 threads and sets `truncated` when the MR has more. A filtered result is
@@ -35,6 +36,10 @@ other than that recorded head. After a push, re-run `get_mr_diff`. Snapshots
 taken by an earlier version have no `diffRefs` and keep the old behavior until
 `get_mr_diff` runs again.
 
+**Changed:** `approve_mr` and `post_review` with `action: approve` send GitLab
+the head `get_mr_diff` recorded as `sha`, so GitLab refuses (409) to approve an
+MR pushed to since review. Snapshots without `diffRefs` approve as before.
+
 **Changed:** `post_inline_review` fails, before posting anything, when a
 position it already posted at the same head now has a different body. Before, it
 skipped the position and the edit was lost. Records written by an earlier
@@ -44,6 +49,9 @@ version have no body hash and are skipped as before.
 posting, and shows how to gate line comments, posting them before `post_review`
 so a push during the gate stops the approval.
 
+**Changed:** `project` arguments reject `.` and `..`, which resolved to other
+API paths.
+
 **Fixed:** `post_inline_review` sent the new path as the old side of the
 position for a comment on a renamed file. It now sends the file's old path.
 
@@ -51,32 +59,3 @@ position for a comment on a renamed file. It now sends the file's old path.
 `inlineReview` entries an optional `bodyHash`. New resources: `headSha`,
 `lineCommentDraft`, `discussionReply`, `discussions`, `approvals`. The model
 version moves to 2026.12.09.1 with an identity upgrade.
-
-## 2026.11.03.1
-
-**Changed:** Bump zod 4.6.5 → 4.6.7
-
-## 2026.10.22.1
-
-**Fixed:** `post_inline_review` always failed when run through swamp with
-`Method arguments validation failed: Unrecognized keys: "host", "token"`. swamp
-merges a definition's `globalArguments` under per-method arguments before
-validating them, and the method's arguments schema was `.strict()`, so it
-rejected the merged `host` and `token`. The arguments schema now strips unknown
-keys like every other method in this extension. Each comment is still validated
-strictly.
-
-**Upgrade note:** No schema or behavioral changes beyond the fix. The model
-version moves to 2026.10.22.1 with an identity upgrade.
-
-## 2026.10.21.2
-
-**Changed:** Documentation only: the setup example stored the token with
-`echo "$GITLAB_TOKEN" | swamp vault put gitlab TOKEN`, which assumes the token
-already sits in an environment variable. It now uses the interactive
-`swamp vault put gitlab TOKEN` prompt, or a pipe from another secret store. The
-`token` global argument description now says to supply it as
-`${{ vault.get("gitlab", "TOKEN") }}` and never as a literal.
-
-**Upgrade note:** No schema or behavioral changes. The model version moves to
-2026.10.21.2 with an identity upgrade.

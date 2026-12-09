@@ -355,8 +355,12 @@ Deno.test("post_line_comments validates the stored draft against post_inline_rev
           { project, iid, action: "comment" },
           context,
         ),
-      z.ZodError,
-    );
+    ).then((err) => {
+      // assertRejects' class check accepts any Error for zod v4's ZodError,
+      // so check the class here: the draft must fail argument parsing, not
+      // reach GitLab.
+      assertEquals(err instanceof z.ZodError, true);
+    });
   });
 });
 
@@ -587,7 +591,7 @@ Deno.test("get_discussions fails when x-next-page does not advance", async () =>
     await assertRejects(
       () => method("get_discussions").execute({ project, iid }, context),
       Error,
-      "does not advance",
+      "is not page 2",
     );
   });
   assertEquals(requests, 1);
@@ -683,7 +687,7 @@ Deno.test("get_discussions fails on a non-numeric x-next-page", async () => {
       await assertRejects(
         () => method("get_discussions").execute({ project, iid }, context),
         Error,
-        "does not advance",
+        "is not page 2",
       );
     },
   );
@@ -703,5 +707,149 @@ Deno.test("check_draft_ready points to analyze when no draft exists", async () =
     () => method("check_draft_ready").execute({ project, iid }, context),
     Error,
     "run analyze first",
+  );
+});
+
+Deno.test("get_discussions fails when x-next-page skips a page", async () => {
+  const { context } = createModelTestContext({ globalArgs });
+  await withFetch(
+    () => json([{ id: "a", notes: [] }], { "x-next-page": "5" }),
+    async () => {
+      await assertRejects(
+        () => method("get_discussions").execute({ project, iid }, context),
+        Error,
+        "is not page 2",
+      );
+    },
+  );
+});
+
+Deno.test("get_discussions keeps the old side of a removed-line position", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    () =>
+      json([{
+        id: "a",
+        notes: [{
+          id: 1,
+          created_at: "t",
+          body: "b",
+          system: false,
+          position: {
+            new_path: "src/a.ts",
+            new_line: null,
+            old_path: "src/a.ts",
+            old_line: 7,
+          },
+        }],
+      }], { "x-next-page": "" }),
+    async () => {
+      await method("get_discussions").execute({ project, iid }, context);
+    },
+  );
+  const data = getWrittenResources()[0].data as {
+    discussions: Array<{ position: Record<string, unknown> }>;
+  };
+  assertEquals(data.discussions[0].position, {
+    newPath: "src/a.ts",
+    newLine: null,
+    oldPath: "src/a.ts",
+    oldLine: 7,
+  });
+});
+
+Deno.test("analyze_line_comments records the snapshot head in an empty draft", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: { [key("mrDiff")]: mrDiff },
+  });
+  await method("analyze_line_comments").execute(
+    { project, iid, comments: [] },
+    context,
+  );
+  assertEquals(
+    (getWrittenResources()[0].data as { headSha: string }).headSha,
+    "head",
+  );
+});
+
+Deno.test("post_line_comments with an empty draft fails when the MR moved during the gate", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: mrDiff,
+      [key("lineCommentDraft")]: { comments: [], headSha: "head" },
+    },
+  });
+  await withFetch(() => json([{ head_commit_sha: "pushed" }]), async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "comment" },
+          context,
+        ),
+      Error,
+      "the MR head moved",
+    );
+  });
+});
+
+Deno.test("post_line_comments with an empty draft succeeds when the head has not moved", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: mrDiff,
+      [key("lineCommentDraft")]: { comments: [], headSha: "head" },
+    },
+  });
+  await withFetch(() => json([{ head_commit_sha: "head" }]), async () => {
+    const result = await method("post_line_comments").execute(
+      { project, iid, action: "comment" },
+      context,
+    );
+    assertEquals(result.dataHandles, []);
+  });
+});
+
+Deno.test("MR arguments reject a project of . or ..", () => {
+  for (const bad of [".", ".."]) {
+    assertEquals(
+      method("get_discussions").arguments.safeParse({ project: bad, iid })
+        .success,
+      false,
+    );
+  }
+});
+
+Deno.test("reply_to_discussion posts a repeated body when repeat is set", async () => {
+  const stored = {
+    project,
+    iid,
+    discussionId: DID,
+    noteId: 9,
+    body: "Addressed.",
+    resolved: null,
+    postedAt: "t0",
+  };
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: { [`${key("discussionReply")}-${DID}`]: stored },
+  });
+  let posts = 0;
+  await withFetch(() => {
+    posts++;
+    return json({ id: 11 });
+  }, async () => {
+    await method("reply_to_discussion").execute(
+      { project, iid, discussionId: DID, body: "Addressed.", repeat: true },
+      context,
+    );
+  });
+  assertEquals(posts, 1);
+  assertEquals(
+    (getWrittenResources()[0].data as { noteId: number }).noteId,
+    11,
   );
 });

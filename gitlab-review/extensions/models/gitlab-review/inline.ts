@@ -102,8 +102,16 @@ async function readJson<T>(label: string, response: Response): Promise<T> {
   }
 }
 
+/**
+ * A project path or numeric ID. "." and ".." are rejected: encodeURIComponent
+ * leaves dots alone, so the URL parser would collapse them into another path.
+ */
+const ProjectPath = z.string().min(1).refine((p) => !/^\.{1,2}$/.test(p), {
+  message: 'project must not be "." or ".."',
+});
+
 const MrArgs = z.object({
-  project: z.string().min(1).describe("Project path (e.g. mygroup/myproject)"),
+  project: ProjectPath.describe("Project path (e.g. mygroup/myproject)"),
   iid: z.number().int().positive().describe("Merge request IID"),
 });
 type MrArgs = z.infer<typeof MrArgs>;
@@ -139,6 +147,10 @@ const Discussion = z.object({
   position: z.object({
     newPath: z.string().nullable().describe("File path on the new side"),
     newLine: z.number().nullable().describe("Line number on the new side"),
+    oldPath: z.string().nullable().describe("File path on the old side"),
+    oldLine: z.number().nullable().describe(
+      "Line number on the old side (set for removed lines)",
+    ),
   }).nullable().describe(
     "Diff position of the thread; null for general threads",
   ),
@@ -153,7 +165,12 @@ type GitLabNote = {
   system: boolean;
   resolvable?: boolean;
   resolved?: boolean;
-  position?: { new_path?: string | null; new_line?: number | null };
+  position?: {
+    new_path?: string | null;
+    new_line?: number | null;
+    old_path?: string | null;
+    old_line?: number | null;
+  };
 };
 
 /** Maps a GitLab discussion to the stored shape; thread state comes from its first resolvable note. */
@@ -171,6 +188,8 @@ function toDiscussion(
       ? {
         newPath: position.new_path ?? null,
         newLine: position.new_line ?? null,
+        oldPath: position.old_path ?? null,
+        oldLine: position.old_line ?? null,
       }
       : null,
     notes: notes.map((n) => ({
@@ -195,9 +214,19 @@ async function writeLineDraft(
   context: Ctx,
 ) {
   const label = `${method} ${args.project}!${args.iid}`;
-  // An empty draft has nothing to anchor, so it needs no snapshot.
+  // An empty draft has nothing to anchor, so it needs no snapshot, but it
+  // still records the snapshot's head when there is one: post_line_comments
+  // then fails on a push during the gate even when there is nothing to post.
   let headSha: string | null = null;
-  if (args.comments.length > 0) {
+  if (args.comments.length === 0) {
+    const snapshot = await context.readResource(
+      instanceName("mrDiff", args.project, args.iid),
+    );
+    const diffRefs = snapshot?.diffRefs as { headSha?: unknown } | null;
+    if (typeof diffRefs?.headSha === "string" && diffRefs.headSha) {
+      headSha = diffRefs.headSha;
+    }
+  } else {
     const snapshot = await context.readResource(
       instanceName("mrDiff", args.project, args.iid),
     );
@@ -209,7 +238,9 @@ async function writeLineDraft(
     const diffRefs = snapshot.diffRefs as { headSha?: unknown } | null;
     if (typeof diffRefs?.headSha !== "string" || !diffRefs.headSha) {
       throw new Error(
-        `${label}: the mrDiff snapshot has no head SHA — re-run get_mr_diff`,
+        `${label}: the mrDiff snapshot has no head SHA (it predates diffRefs, or ` +
+          "GitLab returned no diff_refs because the MR has no diff version yet) — " +
+          "re-run get_mr_diff once the MR has commits",
       );
     }
     headSha = diffRefs.headSha;
@@ -516,6 +547,39 @@ export const extension = {
                   "request_changes — use unapprove_mr to request changes without line comments",
               );
             }
+            // Nothing to post, but a workflow may still rely on this step to
+            // stop when the MR moved during the gate, so check the head the
+            // draft recorded against the snapshot and the live MR.
+            if (draft.headSha) {
+              const snapshot = await context.readResource(
+                instanceName("mrDiff", args.project, args.iid),
+              );
+              const snapshotHead =
+                (snapshot?.diffRefs as { headSha?: unknown } | null)?.headSha;
+              const versions = await readJson<
+                Array<{ head_commit_sha?: string }>
+              >(
+                label,
+                await request(
+                  context,
+                  label,
+                  `/projects/${
+                    encodeURIComponent(args.project)
+                  }/merge_requests/${args.iid}/versions`,
+                ),
+              );
+              const liveHead = Array.isArray(versions)
+                ? versions[0]?.head_commit_sha
+                : undefined;
+              if (
+                snapshotHead !== draft.headSha || liveHead !== draft.headSha
+              ) {
+                throw new Error(
+                  `${label}: the MR head moved since the draft was stored at ${draft.headSha} — ` +
+                    "re-run get_mr_diff and review before posting",
+                );
+              }
+            }
             context.logger.info("No line comments to post — skipping", {
               project: args.project,
               iid: args.iid,
@@ -555,7 +619,8 @@ export const extension = {
           "Reply to an existing MR discussion thread (REST discussions/:id/notes), optionally " +
           "resolving (resolved=true) or reopening (resolved=false) it afterwards. Skips " +
           "re-posting when the body matches the most recent reply this method recorded " +
-          "for the thread (line endings and trailing whitespace ignored). Works on " +
+          "for the thread (line endings and trailing whitespace ignored); repeat=true " +
+          "posts it anyway. Works on " +
           "closed and merged MRs, so a review's threads can be followed up after merge.",
         arguments: MrArgs.extend({
           discussionId: z.string().regex(DISCUSSION_ID).describe(
@@ -568,12 +633,17 @@ export const extension = {
           resolved: z.boolean().optional().describe(
             "If set, resolve (true) or reopen (false) the thread after replying",
           ),
+          repeat: z.boolean().default(false).describe(
+            "Post even when the body matches the last recorded reply, e.g. the same " +
+              "answer in a later review round",
+          ),
         }),
         execute: async (
           args: MrArgs & {
             discussionId: string;
             body: string;
             resolved?: boolean;
+            repeat?: boolean;
           },
           context: Ctx,
         ) => {
@@ -621,6 +691,7 @@ export const extension = {
           let noteId: number;
           let postedAt: string;
           if (
+            !args.repeat &&
             previous?.noteId !== undefined &&
             typeof previous.body === "string" &&
             normaliseBody(previous.body) === normaliseBody(args.body)
@@ -774,9 +845,9 @@ export const extension = {
             }
             if (header.trim() === "") break;
             const next = Number(header);
-            if (!Number.isInteger(next) || next <= page) {
+            if (next !== page + 1) {
               throw new Error(
-                `${label}: x-next-page "${header}" does not advance past page ${page}`,
+                `${label}: x-next-page "${header}" is not page ${page + 1}`,
               );
             }
             if (page >= MAX_DISCUSSION_PAGES) {

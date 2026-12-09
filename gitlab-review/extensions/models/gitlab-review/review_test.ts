@@ -1359,3 +1359,42 @@ Deno.test("post_discussion rejects merged MR without calling GitLab", async () =
     restore();
   }
 });
+
+Deno.test("approve_mr binds the approval to the head get_mr_diff recorded", async () => {
+  const original = globalThis.fetch;
+  const bodies: Array<string | undefined> = [];
+  globalThis.fetch = (_input: string | URL | Request, init?: RequestInit) => {
+    bodies.push(init?.body as string | undefined);
+    return Promise.resolve(new Response("{}", { status: 201 }));
+  };
+  const mrDiff = {
+    project: "group/repo",
+    iid: 1,
+    state: "opened",
+    diffs: [],
+  };
+  try {
+    for (
+      const diffRefs of [
+        { baseSha: "b", startSha: "s", headSha: "h" },
+        undefined,
+      ]
+    ) {
+      const { context } = createModelTestContext({
+        globalArgs: { host: "gitlab.example.com", token: "test-token" },
+        storedResources: {
+          "mrDiff-group%2Frepo-1": { ...mrDiff, diffRefs },
+        },
+      });
+      await model.methods.approve_mr.execute(
+        { project: "group/repo", iid: 1 },
+        context as any,
+      );
+    }
+    // With diffRefs GitLab gets the sha and refuses a moved head (409);
+    // an older snapshot without diffRefs approves as before.
+    assertEquals(bodies, [JSON.stringify({ sha: "h" }), undefined]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
