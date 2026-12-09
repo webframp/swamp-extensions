@@ -195,7 +195,7 @@ export const extension = {
           version.head_commit_sha !== args.expectedHeadSha
         ) {
           throw new Error(
-            `${label}: MR head SHA changed; recollect and review before posting`,
+            `${label}: MR head SHA changed since ${args.expectedHeadSha}; re-run get_mr_diff, review the diff, and post at its head (for post_line_comments, store the draft again with edit_line_comments passing that head as expectedHeadSha)`,
           );
         }
         const resourceName = `${project}-${args.iid}-${args.expectedHeadSha}`;

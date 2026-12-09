@@ -45,7 +45,7 @@ Deno.test("post_inline_review rejects stale MR heads", async () => {
           }],
         }, context as never),
       Error,
-      "head SHA changed",
+      "head SHA changed since expected-head; re-run get_mr_diff",
     );
   } finally {
     globalThis.fetch = originalFetch;
