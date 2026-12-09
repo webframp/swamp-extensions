@@ -162,7 +162,7 @@ export const extension = {
           diffRefs.headSha !== args.expectedHeadSha
         ) {
           throw new Error(
-            `${label}: expectedHeadSha ${args.expectedHeadSha} is not the head the mrDiff snapshot was taken at (${diffRefs.headSha}); re-run get_mr_diff and review before posting`,
+            `${label}: expectedHeadSha ${args.expectedHeadSha} is not the head the mrDiff snapshot was taken at (${diffRefs.headSha}); re-run get_mr_diff, review the diff, and post at its head (for post_line_comments, store the draft again with edit_line_comments passing that head as expectedHeadSha)`,
           );
         }
         try {

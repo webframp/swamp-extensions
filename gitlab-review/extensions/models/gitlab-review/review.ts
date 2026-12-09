@@ -257,7 +257,7 @@ async function draftHeadSha(
   ) {
     throw new Error(
       headSha === null
-        ? `${label}: the draft was written at ${previousHeadSha} but mrDiff records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
+        ? `${label}: the draft was written at ${previousHeadSha} but mrDiff is missing or records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
         : `${label}: the draft was written at ${previousHeadSha} but mrDiff is now at ${headSha}; review the new diff and pass its head as expectedHeadSha`,
     );
   }

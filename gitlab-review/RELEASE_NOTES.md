@@ -46,9 +46,9 @@ records a head. `analyze`, `edit_draft`, `analyze_line_comments`, and
 `edit_line_comments` accept an optional `expectedHeadSha`, the head the caller
 read, and fail if the snapshot has moved past it. `edit_draft` and
 `edit_line_comments` without it keep the head the existing draft recorded, and
-now fail if the snapshot has moved past it; `edit_draft` used to always succeed.
-`analyze` and `analyze_line_comments` bind what they are given to the current
-head.
+now fail if the snapshot's head differs from it; `edit_draft` used to always
+succeed. `analyze` and `analyze_line_comments` bind what they are given to the
+current head.
 
 **Changed:** `post_inline_review` fails, before posting anything, when a
 position it already posted at the same head now has a different body. Before, it
@@ -66,8 +66,9 @@ API paths. `post_inline_review` errors now start with
 **Fixed:** `post_inline_review` sent the new path as the old side of the
 position for a comment on a renamed file. It now sends the file's old path.
 
-**Upgrade note:** Additive only. `mrDiff` gains an optional `diffRefs` field,
-`reviewDraft` an optional `headSha`, and `inlineReview` entries an optional
-`bodyHash`. New resources: `headSha`, `lineCommentDraft`, `discussionReply`,
-`discussions`, `approvals`. The model version moves to 2026.12.09.1 with an
-identity upgrade.
+**Upgrade note:** Schema changes are additive only. Callers that revise a draft
+with `edit_draft` after re-running `get_mr_diff` must now pass
+`expectedHeadSha`. `mrDiff` gains an optional `diffRefs` field, `reviewDraft` an
+optional `headSha`, and `inlineReview` entries an optional `bodyHash`. New
+resources: `headSha`, `lineCommentDraft`, `discussionReply`, `discussions`,
+`approvals`. The model version moves to 2026.12.09.1 with an identity upgrade.

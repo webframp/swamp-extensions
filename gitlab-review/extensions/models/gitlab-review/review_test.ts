@@ -1672,7 +1672,30 @@ Deno.test("edit_draft without expectedHeadSha will not rebind a draft to a newer
     Error,
     "pass its head as expectedHeadSha",
   );
-  // The documented recovery: name the new head, which rebinds the draft.
+  // analyze starts a fresh draft at the current head while the stale draft
+  // is still stored, as a new workflow run after a push does.
+  await model.methods.analyze.execute(
+    { project: "group/repo", iid: 1, body: "Placeholder" },
+    context as any,
+  );
+  // The documented recovery from a stale draft: name the new head.
+  const rebind = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      "mrDiff-group%2Frepo-1": {
+        state: "opened",
+        diffs: [],
+        diffRefs: { baseSha: "b", startSha: "s", headSha: "b-head" },
+      },
+      "reviewDraft-group%2Frepo-1": {
+        project: "group/repo",
+        iid: 1,
+        body: "about A",
+        headSha: "a-head",
+        createdAt: "t",
+      },
+    },
+  });
   await model.methods.edit_draft.execute(
     {
       project: "group/repo",
@@ -1680,16 +1703,12 @@ Deno.test("edit_draft without expectedHeadSha will not rebind a draft to a newer
       body: "revised for B",
       expectedHeadSha: "b-head",
     },
-    context as any,
+    rebind.context as any,
   );
-  // analyze starts a fresh draft, as a new workflow run after a push does.
-  await model.methods.analyze.execute(
-    { project: "group/repo", iid: 1, body: "Placeholder" },
-    context as any,
-  );
+  assertEquals((rebind.getWrittenResources()[0].data as any).headSha, "b-head");
   assertEquals(
     getWrittenResources().map((r) => (r.data as any).headSha),
-    ["b-head", "b-head"],
+    ["b-head"],
   );
 });
 

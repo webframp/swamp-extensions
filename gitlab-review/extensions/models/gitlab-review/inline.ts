@@ -295,7 +295,7 @@ async function writeLineDraft(
     ) {
       throw new Error(
         headSha === null
-          ? `${label}: the draft was written at ${previousHead} but mrDiff records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
+          ? `${label}: the draft was written at ${previousHead} but mrDiff is missing or records no head; re-run get_mr_diff, review the diff, then pass its head as expectedHeadSha`
           : `${label}: the draft was written at ${previousHead} but mrDiff is now at ${headSha}; review the new diff and pass its head as expectedHeadSha`,
       );
     }
@@ -634,7 +634,8 @@ export const extension = {
               if (snapshotHead === undefined || snapshotHead === null) {
                 throw new Error(
                   `${label}: no mrDiff snapshot with a head SHA (it may have expired) — ` +
-                    "re-run get_mr_diff and review before posting",
+                    "re-run get_mr_diff, review the diff, and store the draft again with " +
+                    "edit_line_comments, passing mrDiff.diffRefs.headSha as expectedHeadSha",
                 );
               }
               if (
@@ -642,7 +643,8 @@ export const extension = {
               ) {
                 throw new Error(
                   `${label}: the MR head moved since the draft was stored at ${draft.headSha} — ` +
-                    "re-run get_mr_diff and review before posting",
+                    "re-run get_mr_diff, review the diff, and store the draft again with " +
+                    "edit_line_comments, passing mrDiff.diffRefs.headSha as expectedHeadSha",
                 );
               }
             }
