@@ -173,17 +173,20 @@ type GitLabNote = {
   };
 };
 
-/** Maps a GitLab discussion to the stored shape; thread state comes from its first resolvable note. */
+/** Maps a GitLab discussion to the stored shape. */
 function toDiscussion(
   raw: { id: string; notes?: GitLabNote[] },
 ): z.infer<typeof Discussion> {
   const notes = raw.notes ?? [];
-  const anchor = notes.find((n) => n.resolvable);
+  // GitLab treats a thread as resolved only when every resolvable note is.
+  const resolvable = notes.filter((n) => n.resolvable);
   const position = notes[0]?.position;
   return {
     discussionId: raw.id,
-    resolvable: anchor !== undefined,
-    resolved: anchor ? anchor.resolved ?? false : null,
+    resolvable: resolvable.length > 0,
+    resolved: resolvable.length > 0
+      ? resolvable.every((n) => n.resolved === true)
+      : null,
     position: position
       ? {
         newPath: position.new_path ?? null,
@@ -571,6 +574,12 @@ export const extension = {
               const liveHead = Array.isArray(versions)
                 ? versions[0]?.head_commit_sha
                 : undefined;
+              if (snapshotHead === undefined || snapshotHead === null) {
+                throw new Error(
+                  `${label}: no mrDiff snapshot with a head SHA (it may have expired) — ` +
+                    "re-run get_mr_diff and review before posting",
+                );
+              }
               if (
                 snapshotHead !== draft.headSha || liveHead !== draft.headSha
               ) {
@@ -743,8 +752,14 @@ export const extension = {
               { method: "PUT" },
             ),
           );
-          const resolved =
-            discussion.notes?.find((n) => n.resolvable)?.resolved ?? null;
+          // Same rule as get_discussions: resolved only when every resolvable
+          // note is.
+          const resolvableNotes = (discussion.notes ?? []).filter((n) =>
+            n.resolvable
+          );
+          const resolved = resolvableNotes.length > 0
+            ? resolvableNotes.every((n) => n.resolved === true)
+            : null;
           if (resolved !== args.resolved) {
             throw new Error(
               `${label}: thread ${args.discussionId} resolved=${resolved}, expected ${args.resolved}`,
@@ -811,7 +826,8 @@ export const extension = {
           "With noteIds, keep only threads containing those notes; the filtered " +
           "snapshot is stored under its own instance name.",
         arguments: MrArgs.extend({
-          noteIds: z.array(z.number().int().positive()).min(1).optional()
+          noteIds: z.array(z.number().int().positive()).min(1).max(1000)
+            .optional()
             .describe(
               "If set, keep only the threads that contain one of these note IDs",
             ),

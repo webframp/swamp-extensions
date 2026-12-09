@@ -36,9 +36,12 @@ other than that recorded head. After a push, re-run `get_mr_diff`. Snapshots
 taken by an earlier version have no `diffRefs` and keep the old behavior until
 `get_mr_diff` runs again.
 
-**Changed:** `approve_mr` and `post_review` with `action: approve` send GitLab
-the head `get_mr_diff` recorded as `sha`, so GitLab refuses (409) to approve an
-MR pushed to since review. Snapshots without `diffRefs` approve as before.
+**Changed:** Approvals are bound to the reviewed head. `analyze` and
+`edit_draft` record the snapshot's head in `reviewDraft`. `post_review` with
+`action: approve` fails before posting the note when that head differs from the
+current snapshot or the MR's live head, and sends it to GitLab as `sha`;
+`approve_mr` sends the snapshot's head. GitLab refuses (409) a head that has
+moved. Snapshots and drafts without a head approve as before.
 
 **Changed:** `post_inline_review` fails, before posting anything, when a
 position it already posted at the same head now has a different body. Before, it
@@ -50,7 +53,8 @@ posting, and shows how to gate line comments, posting them before `post_review`
 so a push during the gate stops the approval.
 
 **Changed:** `project` arguments reject `.` and `..`, which resolved to other
-API paths.
+API paths. `post_inline_review` errors now start with
+`post_inline_review <project>!<iid>:`.
 
 **Fixed:** `post_inline_review` sent the new path as the old side of the
 position for a comment on a renamed file. It now sends the file's old path.

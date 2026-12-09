@@ -144,12 +144,13 @@ export const extension = {
         },
         context: Ctx,
       ) => {
+        const label = `post_inline_review ${args.project}!${args.iid}`;
         const snapshot = await context.readResource(
           name(args.project, args.iid),
         );
         if (!snapshot || snapshot.state !== "opened") {
           throw new Error(
-            "A current opened immutable mrDiff snapshot is required",
+            `${label}: a current opened immutable mrDiff snapshot is required`,
           );
         }
         // Snapshots from get_mr_diff 2026.12.09.1+ record the head they were
@@ -161,12 +162,15 @@ export const extension = {
           diffRefs.headSha !== args.expectedHeadSha
         ) {
           throw new Error(
-            `expectedHeadSha ${args.expectedHeadSha} is not the head the mrDiff snapshot was taken at (${diffRefs.headSha}); re-run get_mr_diff and review before posting`,
+            `${label}: expectedHeadSha ${args.expectedHeadSha} is not the head the mrDiff snapshot was taken at (${diffRefs.headSha}); re-run get_mr_diff and review before posting`,
           );
         }
-        validateComments(snapshot, args.comments);
+        try {
+          validateComments(snapshot, args.comments);
+        } catch (err) {
+          throw new Error(`${label}: ${(err as Error).message}`);
+        }
         const project = encodeURIComponent(args.project);
-        const label = `post_inline_review ${args.project}!${args.iid}`;
         const versions = await readJson<
           Array<{
             base_commit_sha?: string;
@@ -191,7 +195,7 @@ export const extension = {
           version.head_commit_sha !== args.expectedHeadSha
         ) {
           throw new Error(
-            "MR head SHA changed; recollect and review before posting",
+            `${label}: MR head SHA changed; recollect and review before posting`,
           );
         }
         const resourceName = `${project}-${args.iid}-${args.expectedHeadSha}`;
@@ -227,7 +231,7 @@ export const extension = {
           });
         if (edited.length > 0) {
           throw new Error(
-            `Comment(s) ${
+            `${label}: comment(s) ${
               edited.join(", ")
             } were already posted at this head with a different body. Edit the posted note in GitLab, and restore or remove the entry with edit_line_comments so the rest of the draft can post`,
           );
@@ -269,7 +273,7 @@ export const extension = {
           }>(label, response);
           if (!data.id || !data.notes?.[0]?.id) {
             throw new Error(
-              "GitLab returned an invalid inline discussion response",
+              `${label}: GitLab returned an invalid inline discussion response`,
             );
           }
           const record = {
@@ -301,9 +305,16 @@ export const extension = {
               headers: { "PRIVATE-TOKEN": context.globalArgs.token },
             },
           );
+          // 404 means there was no approval to remove: the wanted end state.
           if (!response.ok && response.status !== 404) {
+            let body: string;
+            try {
+              body = await response.text();
+            } catch {
+              body = "[unable to read response body]";
+            }
             throw new Error(
-              `GitLab request changes failed: ${response.status}`,
+              `${label}: GitLab request changes failed: ${response.status}: ${body}`,
             );
           }
         }

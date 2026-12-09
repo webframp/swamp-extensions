@@ -58,7 +58,7 @@ globalArguments:
 | `edit_line_comments`    | Replace the line-comment draft (new version)           | `project`, `iid`, `comments`                                            |
 | `post_line_comments`    | Post the line-comment draft via `post_inline_review`   | `project`, `iid`, `action`                                              |
 | `reply_to_discussion`   | Reply to a thread, optionally resolve or reopen it     | `project`, `iid`, `discussionId`, `body`, `resolved?`                   |
-| `get_discussions`       | Read all threads with notes and resolved state         | `project`, `iid`, `noteIds?`                                            |
+| `get_discussions`       | Read threads (≤5000, sets `truncated`) with notes      | `project`, `iid`, `noteIds?`                                            |
 | `get_approvals`         | Read approvers and the token's username                | `project`, `iid`                                                        |
 | `check_draft_ready`     | Fail while the review draft is empty or a placeholder  | `project`, `iid`, `placeholder?`                                        |
 
@@ -128,7 +128,8 @@ such as the same answer in a later review round. `discussionId` must be GitLab's
 40-character hex discussion ID. The method does not require an open MR, so
 threads can be followed up after a merge. `get_discussions` is read-only and
 reads at most 5000 threads (50 pages of 100); `truncated` is `true` when the MR
-has more. Each thread's position keeps both sides (`newPath`/`newLine`,
+has more. A thread counts as resolved only when every resolvable note in it is,
+as in GitLab. Each thread's position keeps both sides (`newPath`/`newLine`,
 `oldPath`/`oldLine`), so threads on removed lines can be located. With `noteIds`
 it keeps only the threads that contain those notes, fails if any note is
 missing, and stores the subset under its own instance name with `noteIds` set,
@@ -310,10 +311,12 @@ To gate line comments the same way, add steps that store a draft before the gate
 and post it after. An agent fills the draft with `edit_line_comments` while the
 workflow waits. Post the line comments before `post_review`:
 `post_line_comments` fails if the MR was pushed to while the workflow waited,
-even when the draft is empty, and that failure stops `post_review`. `approve_mr`
-and `post_review` also send GitLab the head `get_mr_diff` recorded as `sha`, so
-GitLab itself refuses (409) to approve a head that moved; with `post_review` the
-comment is already posted by then.
+even when the draft is empty, and that failure stops `post_review`. `analyze`
+and `edit_draft` record the snapshot's head in `reviewDraft`. `post_review` with
+`action: approve` fails before posting anything when that head differs from the
+current snapshot's or from the MR's live head, and sends the head to GitLab as
+`sha`, so GitLab itself refuses (409) a head that moves in between. `approve_mr`
+sends the snapshot's head the same way.
 
 ```yaml
 - name: analyze-lines

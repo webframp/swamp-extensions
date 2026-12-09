@@ -74,6 +74,9 @@ const ReviewDraftSchema = z.object({
   project: z.string().describe("Project the merge request belongs to"),
   iid: z.number().describe("Merge request IID"),
   body: z.string().describe("Draft review comment body (markdown)"),
+  headSha: z.string().nullable().optional().describe(
+    "Head SHA of the mrDiff snapshot when the draft was written; post_review approves only that head",
+  ),
   createdAt: z.string().describe(
     "Timestamp the draft was created or last edited",
   ),
@@ -216,24 +219,29 @@ async function assertMrOpen(
   }
 }
 
-/**
- * Request body for POST /approve. When the mrDiff snapshot recorded the head
- * it was taken at, GitLab is given that `sha` and refuses (409) to approve a
- * head that has moved since, so a push after review cannot be approved
- * unseen. Snapshots from before diffRefs existed approve without it.
- */
-async function approveBody(
+/** Head SHA the mrDiff snapshot was taken at, or null for a snapshot from before diffRefs. */
+async function snapshotHeadSha(
   context: ModelContext,
   project: string,
   iid: number,
-): Promise<RequestInit> {
+): Promise<string | null> {
   const snapshot = await context.readResource(
     instanceName("mrDiff", project, iid),
   );
   const headSha = (snapshot?.diffRefs as { headSha?: unknown } | null)
     ?.headSha;
-  return typeof headSha === "string" && headSha
-    ? { method: "POST", body: JSON.stringify({ sha: headSha }) }
+  return typeof headSha === "string" && headSha ? headSha : null;
+}
+
+/**
+ * Request body for POST /approve. With a reviewed head, GitLab is given that
+ * `sha` and refuses (409) to approve a head that has moved since, so a push
+ * after review cannot be approved unseen. Without one (snapshots from before
+ * diffRefs) the approval is unbound, as before.
+ */
+function approveBody(sha: string | null): RequestInit {
+  return sha
+    ? { method: "POST", body: JSON.stringify({ sha }) }
     : { method: "POST" };
 }
 
@@ -691,6 +699,7 @@ export const model = {
           project: args.project,
           iid: args.iid,
           body: args.body,
+          headSha: await snapshotHeadSha(context, args.project, args.iid),
           createdAt: new Date().toISOString(),
         };
         const handle = await context.writeResource(
@@ -729,6 +738,7 @@ export const model = {
           project: args.project,
           iid: args.iid,
           body: args.body,
+          headSha: await snapshotHeadSha(context, args.project, args.iid),
           createdAt: new Date().toISOString(),
         };
         const handle = await context.writeResource(
@@ -770,7 +780,9 @@ export const model = {
           host,
           token,
           `/projects/${pid}/merge_requests/${args.iid}/approve`,
-          await approveBody(context, args.project, args.iid),
+          approveBody(
+            await snapshotHeadSha(context, args.project, args.iid),
+          ),
         );
         context.logger.info("Approved MR", {
           project: args.project,
@@ -928,6 +940,59 @@ export const model = {
           );
         }
 
+        // An approval is bound to the head the body was written against. A
+        // draft whose head differs from the current snapshot reviews other
+        // code, and a live head that moved since means nobody saw the push;
+        // both fail here, before the note is posted.
+        let approveSha: string | null = null;
+        if (args.action === "approve") {
+          const label = `post_review approve ${args.project}!${args.iid}`;
+          const snapshotHead = await snapshotHeadSha(
+            context,
+            args.project,
+            args.iid,
+          );
+          const draftHead = typeof draft.headSha === "string" && draft.headSha
+            ? draft.headSha
+            : null;
+          if (draftHead && snapshotHead && draftHead !== snapshotHead) {
+            throw new Error(
+              `${label}: the review draft was written at ${draftHead} but mrDiff is now at ${snapshotHead}; review the new diff and revise with edit_draft`,
+            );
+          }
+          approveSha = draftHead ?? snapshotHead;
+          if (approveSha) {
+            const versionsResp = await contextFetch(
+              label,
+              host,
+              token,
+              `/projects/${
+                encodeProject(args.project)
+              }/merge_requests/${args.iid}/versions`,
+            );
+            let versions: unknown;
+            try {
+              versions = await versionsResp.json();
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new Error(
+                `${label}: versions response was not valid JSON: ${msg}`,
+                { cause: err },
+              );
+            }
+            const liveHead = Array.isArray(versions)
+              ? (versions[0] as { head_commit_sha?: string })?.head_commit_sha
+              : undefined;
+            if (liveHead !== approveSha) {
+              throw new Error(
+                `${label}: the MR head moved from ${approveSha} to ${
+                  liveHead ?? "unknown"
+                } since review; nothing was posted. Re-run get_mr_diff and review again`,
+              );
+            }
+          }
+        }
+
         // Get MR global ID for createNote
         const gqlData = await graphqlRequest(host, token, MR_METADATA_QUERY, {
           fullPath: args.project,
@@ -987,7 +1052,7 @@ export const model = {
             host,
             token,
             `/projects/${pid}/merge_requests/${args.iid}/approve`,
-            await approveBody(context, args.project, args.iid),
+            approveBody(approveSha),
           );
           context.logger.info("Approved MR", {
             project: args.project,

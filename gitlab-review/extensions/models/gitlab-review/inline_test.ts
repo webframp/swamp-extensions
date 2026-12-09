@@ -853,3 +853,89 @@ Deno.test("reply_to_discussion posts a repeated body when repeat is set", async 
     11,
   );
 });
+
+Deno.test("post_line_comments with an empty draft fails when get_mr_diff re-ran at another head", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: {
+        ...mrDiff,
+        diffRefs: { ...mrDiff.diffRefs, headSha: "other" },
+      },
+      [key("lineCommentDraft")]: { comments: [], headSha: "head" },
+    },
+  });
+  await withFetch(() => json([{ head_commit_sha: "head" }]), async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "comment" },
+          context,
+        ),
+      Error,
+      "the MR head moved",
+    );
+  });
+});
+
+Deno.test("post_line_comments with an empty draft names a missing snapshot", async () => {
+  const { context } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("lineCommentDraft")]: { comments: [], headSha: "head" },
+    },
+  });
+  await withFetch(() => json([{ head_commit_sha: "head" }]), async () => {
+    await assertRejects(
+      () =>
+        method("post_line_comments").execute(
+          { project, iid, action: "comment" },
+          context,
+        ),
+      Error,
+      "may have expired",
+    );
+  });
+});
+
+Deno.test("get_discussions marks a thread resolved only when every resolvable note is", async () => {
+  const note = (id: number, resolved: boolean) => ({
+    id,
+    created_at: "t",
+    body: "b",
+    system: false,
+    resolvable: true,
+    resolved,
+  });
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+  });
+  await withFetch(
+    () =>
+      json([
+        { id: "mixed", notes: [note(1, true), note(2, false)] },
+        { id: "done", notes: [note(3, true), note(4, true)] },
+      ], { "x-next-page": "" }),
+    async () => {
+      await method("get_discussions").execute({ project, iid }, context);
+    },
+  );
+  const data = getWrittenResources()[0].data as {
+    discussions: Array<{ discussionId: string; resolved: boolean | null }>;
+  };
+  assertEquals(
+    data.discussions.map((d) => [d.discussionId, d.resolved]),
+    [["mixed", false], ["done", true]],
+  );
+});
+
+Deno.test("get_discussions caps noteIds at 1000", () => {
+  assertEquals(
+    method("get_discussions").arguments.safeParse({
+      project,
+      iid,
+      noteIds: Array.from({ length: 1001 }, (_, i) => i + 1),
+    }).success,
+    false,
+  );
+});

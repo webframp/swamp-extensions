@@ -1398,3 +1398,149 @@ Deno.test("approve_mr binds the approval to the head get_mr_diff recorded", asyn
     globalThis.fetch = original;
   }
 });
+
+/**
+ * post_review approve fixture: mrDiff at `snapshotHead`, a draft written at
+ * `draftHead`, and GitLab reporting `liveHead`. Records every request.
+ */
+function postReviewApproveFixture(opts: {
+  snapshotHead: string;
+  draftHead: string | null;
+  liveHead: string;
+}) {
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const method = init?.method ?? "GET";
+    calls.push({ url, method, body: init?.body as string | undefined });
+    if (url.includes("/versions")) {
+      return Promise.resolve(
+        new Response(JSON.stringify([{ head_commit_sha: opts.liveHead }])),
+      );
+    }
+    if (url.includes("/api/graphql")) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      return Promise.resolve(
+        new Response(JSON.stringify(
+          body.query?.includes("mrMetadata")
+            ? {
+              data: {
+                project: {
+                  mergeRequest: { id: "gid://gitlab/MergeRequest/100" },
+                },
+              },
+            }
+            : {
+              data: {
+                createNote: {
+                  note: { id: "gid://gitlab/Note/999" },
+                  errors: [],
+                },
+              },
+            },
+        )),
+      );
+    }
+    return Promise.resolve(new Response("{}", { status: 201 }));
+  };
+  const { context } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      "mrDiff-group%2Frepo-1": {
+        project: "group/repo",
+        iid: 1,
+        state: "opened",
+        diffs: [],
+        diffRefs: { baseSha: "b", startSha: "s", headSha: opts.snapshotHead },
+      },
+      "reviewDraft-group%2Frepo-1": {
+        project: "group/repo",
+        iid: 1,
+        body: "Looks good",
+        headSha: opts.draftHead,
+        createdAt: "t",
+      },
+    },
+  });
+  return {
+    calls,
+    run: () =>
+      model.methods.post_review.execute(
+        { project: "group/repo", iid: 1, action: "approve" },
+        context as any,
+      ),
+    restore: () => {
+      globalThis.fetch = original;
+    },
+  };
+}
+
+Deno.test("post_review approve sends the reviewed head as sha", async () => {
+  const f = postReviewApproveFixture({
+    snapshotHead: "h",
+    draftHead: "h",
+    liveHead: "h",
+  });
+  try {
+    await f.run();
+    const approve = f.calls.find((c) => c.url.endsWith("/approve"));
+    assertEquals(approve?.body, JSON.stringify({ sha: "h" }));
+  } finally {
+    f.restore();
+  }
+});
+
+Deno.test("post_review approve posts nothing when the MR head moved since review", async () => {
+  const f = postReviewApproveFixture({
+    snapshotHead: "h",
+    draftHead: "h",
+    liveHead: "pushed",
+  });
+  try {
+    await assertRejects(() => f.run(), Error, "nothing was posted");
+    assertEquals(f.calls.some((c) => c.url.includes("/api/graphql")), false);
+    assertEquals(f.calls.some((c) => c.url.endsWith("/approve")), false);
+  } finally {
+    f.restore();
+  }
+});
+
+Deno.test("post_review approve rejects a draft written at another head than the snapshot", async () => {
+  const f = postReviewApproveFixture({
+    snapshotHead: "b",
+    draftHead: "a",
+    liveHead: "b",
+  });
+  try {
+    await assertRejects(() => f.run(), Error, "revise with edit_draft");
+    assertEquals(f.calls.length, 0);
+  } finally {
+    f.restore();
+  }
+});
+
+Deno.test("analyze and edit_draft record the snapshot head in the draft", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      "mrDiff-group%2Frepo-1": {
+        state: "opened",
+        diffs: [],
+        diffRefs: { baseSha: "b", startSha: "s", headSha: "h" },
+      },
+    },
+  });
+  await model.methods.analyze.execute(
+    { project: "group/repo", iid: 1, body: "x" },
+    context as any,
+  );
+  await model.methods.edit_draft.execute(
+    { project: "group/repo", iid: 1, body: "y" },
+    context as any,
+  );
+  assertEquals(
+    getWrittenResources().map((r) => (r.data as any).headSha),
+    ["h", "h"],
+  );
+});
