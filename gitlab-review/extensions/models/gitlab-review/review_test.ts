@@ -1617,3 +1617,89 @@ Deno.test("edit_draft rejects an expectedHeadSha the snapshot has moved past", a
     ["b-head"],
   );
 });
+
+Deno.test("analyze and edit_draft reject an expectedHeadSha when the snapshot records no head", async () => {
+  for (
+    const storedResources of <Array<Record<string, Record<string, unknown>>>> [
+      {},
+      {
+        "mrDiff-group%2Frepo-1": { state: "opened", diffs: [], diffRefs: null },
+      },
+    ]
+  ) {
+    const { context } = createModelTestContext({
+      globalArgs: { host: "gitlab.example.com", token: "test-token" },
+      storedResources,
+    });
+    for (const name of ["analyze", "edit_draft"] as const) {
+      await assertRejects(
+        () =>
+          model.methods[name].execute(
+            { project: "group/repo", iid: 1, body: "x", expectedHeadSha: "a" },
+            context as any,
+          ),
+        Error,
+        "(none)",
+      );
+    }
+  }
+});
+
+Deno.test("edit_draft without expectedHeadSha will not rebind a draft to a newer snapshot head", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: { host: "gitlab.example.com", token: "test-token" },
+    storedResources: {
+      "mrDiff-group%2Frepo-1": {
+        state: "opened",
+        diffs: [],
+        diffRefs: { baseSha: "b", startSha: "s", headSha: "b-head" },
+      },
+      "reviewDraft-group%2Frepo-1": {
+        project: "group/repo",
+        iid: 1,
+        body: "about A",
+        headSha: "a-head",
+        createdAt: "t",
+      },
+    },
+  });
+  await assertRejects(
+    () =>
+      model.methods.edit_draft.execute(
+        { project: "group/repo", iid: 1, body: "revised" },
+        context as any,
+      ),
+    Error,
+    "pass its head as expectedHeadSha",
+  );
+  // analyze starts a fresh draft, as a new workflow run after a push does.
+  await model.methods.analyze.execute(
+    { project: "group/repo", iid: 1, body: "Placeholder" },
+    context as any,
+  );
+  assertEquals((getWrittenResources()[0].data as any).headSha, "b-head");
+});
+
+Deno.test("post_review approve names a non-array versions response", async () => {
+  const f = postReviewApproveFixture({
+    snapshotHead: "h",
+    draftHead: "h",
+    liveHead: "h",
+  });
+  const original = globalThis.fetch;
+  const fixtureFetch = globalThis.fetch;
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) =>
+    String(input).includes("/versions")
+      ? Promise.resolve(new Response("{}"))
+      : fixtureFetch(input, init);
+  try {
+    await assertRejects(
+      () => f.run(),
+      Error,
+      "expected an array of MR diff versions",
+    );
+  } finally {
+    globalThis.fetch = original;
+    f.restore();
+  }
+});

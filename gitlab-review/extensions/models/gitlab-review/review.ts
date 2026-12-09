@@ -245,8 +245,22 @@ async function draftHeadSha(
   project: string,
   iid: number,
   expectedHeadSha: string | undefined,
+  previousHeadSha?: unknown,
 ): Promise<string | null> {
   const headSha = await snapshotHeadSha(context, project, iid);
+  // A revision without expectedHeadSha keeps the head the draft was bound to:
+  // if the snapshot has moved since, rebinding would approve code the draft
+  // never reviewed, so the caller must name the head it read.
+  if (
+    expectedHeadSha === undefined && typeof previousHeadSha === "string" &&
+    previousHeadSha && previousHeadSha !== headSha
+  ) {
+    throw new Error(
+      `${label}: the draft was written at ${previousHeadSha} but mrDiff is now at ${
+        headSha ?? "none"
+      }; review the new diff and pass its head as expectedHeadSha`,
+    );
+  }
   if (expectedHeadSha !== undefined && expectedHeadSha !== headSha) {
     throw new Error(
       `${label}: expectedHeadSha ${expectedHeadSha} is not the mrDiff snapshot's head (${
@@ -537,7 +551,7 @@ export const model = {
     {
       toVersion: "2026.12.09.1",
       description:
-        "Additive: optional mrDiff.diffRefs and inlineReview bodyHash; new headSha, lineCommentDraft, discussionReply, discussions, and approvals resources",
+        "Additive: optional mrDiff.diffRefs, reviewDraft.headSha and inlineReview bodyHash; new headSha, lineCommentDraft, discussionReply, discussions, and approvals resources",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -790,6 +804,9 @@ export const model = {
             args.project,
             args.iid,
             args.expectedHeadSha,
+            (await context.readResource(
+              instanceName("reviewDraft", args.project, args.iid),
+            ))?.headSha,
           ),
           createdAt: new Date().toISOString(),
         };
@@ -1032,9 +1049,13 @@ export const model = {
                 { cause: err },
               );
             }
-            const liveHead = Array.isArray(versions)
-              ? (versions[0] as { head_commit_sha?: string })?.head_commit_sha
-              : undefined;
+            if (!Array.isArray(versions)) {
+              throw new Error(
+                `${label}: expected an array of MR diff versions`,
+              );
+            }
+            const liveHead = (versions[0] as { head_commit_sha?: string })
+              ?.head_commit_sha;
             if (liveHead !== approveSha) {
               throw new Error(
                 `${label}: the MR head moved from ${approveSha} to ${

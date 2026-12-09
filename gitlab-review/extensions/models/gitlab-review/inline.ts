@@ -225,6 +225,7 @@ async function writeLineDraft(
   method: string,
   args: MrArgs & { comments: LineComment[]; expectedHeadSha?: string },
   context: Ctx,
+  revision = false,
 ) {
   const label = `${method} ${args.project}!${args.iid}`;
   // An empty draft has nothing to anchor, so it needs no snapshot, but it
@@ -279,6 +280,24 @@ async function writeLineDraft(
       validateComments(snapshot, args.comments);
     } catch (err) {
       throw new Error(`${label}: ${(err as Error).message}`);
+    }
+  }
+  // A revision without expectedHeadSha keeps the head the draft was bound to,
+  // so a snapshot that moved since cannot silently rebind it.
+  if (revision && args.expectedHeadSha === undefined) {
+    const previous = await context.readResource(
+      instanceName("lineCommentDraft", args.project, args.iid),
+    );
+    const previousHead = previous?.headSha;
+    if (
+      typeof previousHead === "string" && previousHead &&
+      previousHead !== headSha
+    ) {
+      throw new Error(
+        `${label}: the draft was written at ${previousHead} but mrDiff is now at ${
+          headSha ?? "none"
+        }; review the new diff and pass its head as expectedHeadSha`,
+      );
     }
   }
   return await context.writeResource(
@@ -537,6 +556,7 @@ export const extension = {
             "edit_line_comments",
             args,
             context,
+            true,
           );
           context.logger.info("Updated line comment draft", {
             project: args.project,
@@ -871,8 +891,8 @@ export const extension = {
           const raw: Array<{ id: string; notes?: GitLabNote[] }> = [];
           let page = 1;
           let truncated = false;
-          // Bounded by request count as well as the page check below, so a
-          // header that never advances cannot loop forever.
+          // The page checks below end the loop first; the request count is
+          // a defensive bound in case they are ever changed.
           for (let requests = 0; requests < MAX_DISCUSSION_PAGES; requests++) {
             const response = await request(
               context,

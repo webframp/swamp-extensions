@@ -1009,3 +1009,55 @@ Deno.test("post_line_comments with an empty draft names a non-array versions res
     );
   });
 });
+
+Deno.test("edit_line_comments rejects an expectedHeadSha when the snapshot records no head", async () => {
+  for (
+    const storedResources of <Array<Record<string, Record<string, unknown>>>> [
+      {},
+      {
+        [key("mrDiff")]: { ...mrDiff, diffRefs: null },
+      },
+    ]
+  ) {
+    const { context } = createModelTestContext({ globalArgs, storedResources });
+    await assertRejects(
+      () =>
+        method("edit_line_comments").execute(
+          { project, iid, comments: [], expectedHeadSha: "x" },
+          context,
+        ),
+      Error,
+      "(none)",
+    );
+  }
+});
+
+Deno.test("edit_line_comments without expectedHeadSha will not rebind a draft to a newer snapshot head", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: {
+      [key("mrDiff")]: mrDiff,
+      [key("lineCommentDraft")]: { comments: [], headSha: "older" },
+    },
+  });
+  for (const comments of [[comment(1)], []]) {
+    await assertRejects(
+      () =>
+        method("edit_line_comments").execute(
+          { project, iid, comments },
+          context,
+        ),
+      Error,
+      "pass its head as expectedHeadSha",
+    );
+  }
+  // analyze_line_comments starts a fresh draft at the current head.
+  await method("analyze_line_comments").execute(
+    { project, iid, comments: [] },
+    context,
+  );
+  assertEquals(
+    (getWrittenResources()[0].data as { headSha: string }).headSha,
+    "head",
+  );
+});

@@ -308,18 +308,23 @@ jobs:
 ```
 
 To gate line comments the same way, add steps that store a draft before the gate
-and post it after. An agent fills the draft with `edit_line_comments` while the
-workflow waits. Post the line comments before `post_review`:
-`post_line_comments` fails if the MR was pushed to while the workflow waited,
-even when the draft is empty, and that failure stops `post_review`. `analyze`
-and `edit_draft` record the snapshot's head in `reviewDraft`. Pass the head you
-read, `mrDiff.diffRefs.headSha`, as `expectedHeadSha` to `analyze`,
-`edit_draft`, `analyze_line_comments`, and `edit_line_comments`: the write fails
-if `get_mr_diff` has since moved the snapshot to a head you did not read.
-`post_review` with `action: approve` fails before posting anything when that
-head differs from the current snapshot's or from the MR's live head, and sends
-the head to GitLab as `sha`, so GitLab itself refuses (409) a head that moves in
-between. `approve_mr` sends the snapshot's head the same way.
+and post it after. An agent fills the draft with `edit_line_comments`, passing
+the diff's `diffRefs.headSha` as `expectedHeadSha`, while the workflow waits.
+Post the line comments before `post_review`: `post_line_comments` fails if the
+MR was pushed to while the workflow waited, even when the draft is empty, and
+that failure stops `post_review`. `analyze` and `edit_draft` record the
+snapshot's head in `reviewDraft`. Pass the head you read,
+`mrDiff.diffRefs.headSha`, as `expectedHeadSha` to `analyze`, `edit_draft`,
+`analyze_line_comments`, and `edit_line_comments`: the write fails if
+`get_mr_diff` has since moved the snapshot to a head you did not read.
+`edit_draft` and `edit_line_comments` called without `expectedHeadSha` keep the
+head the existing draft recorded, and fail if the snapshot has moved past it, so
+a revision never silently rebinds a draft to unreviewed code. `analyze` and
+`analyze_line_comments` start a fresh draft at the current head. `post_review`
+with `action: approve` fails before posting anything when that head differs from
+the current snapshot's or from the MR's live head, and sends the head to GitLab
+as `sha`, so GitLab itself refuses (409) a head that moves in between.
+`approve_mr` sends the snapshot's head the same way.
 
 ```yaml
 - name: analyze-lines
@@ -361,14 +366,18 @@ agent session. Here are prompts for driving the full cycle:
 
 ```
 Review MR !42 in myorg/myapp. Run the mr-review workflow, then when it
-suspends at the approval gate, read the diff data, generate a review using the voice profile, store it via edit_draft with expectedHeadSha set to the diff's diffRefs.headSha, and tell me when it's ready for my approval.
+suspends at the approval gate, read the diff data, generate a review using
+the voice profile, store it via edit_draft with expectedHeadSha set to the
+diff's diffRefs.headSha, and tell me when it's ready for my approval.
 ```
 
 ### Quick review (no workflow, direct methods)
 
 ```
 Fetch the diff for myorg/myapp MR !2, review the code changes,
-write your review following the voice profile, and store it via edit_draft with expectedHeadSha set to the diff's diffRefs.headSha. Do not post until I approve.
+write your review following the voice profile, and store it via edit_draft
+with expectedHeadSha set to the diff's diffRefs.headSha. Do not post until
+I approve.
 ```
 
 ### Revise a draft
@@ -376,7 +385,7 @@ write your review following the voice profile, and store it via edit_draft with 
 ```
 Read the current review draft for myorg/myapp MR !42. The tone is too
 formal in the third paragraph. Rewrite that section to be more direct,
-then store via edit_draft.
+then store via edit_draft with expectedHeadSha set to the draft's headSha.
 ```
 
 ### Post after review
