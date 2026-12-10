@@ -57,6 +57,10 @@ export interface DatastoreSyncService {
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
   clearDirty?(relPaths: readonly string[]): Promise<void>;
+  fetchContent?(
+    relPath: string,
+    options?: DatastoreSyncOptions,
+  ): Promise<Uint8Array | null>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -88,6 +92,7 @@ interface InternalPushManifest {
   snapshot: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;
+    markSeq: number;
     lastPulledAt: string | null;
     lazyPullActive: boolean;
   };
@@ -120,6 +125,21 @@ const DATASTORE_SUBDIRS = [
 
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
+}
+
+/**
+ * Rejects a relPath fetchContent must not read: empty, absolute, or with a
+ * `..` segment. Core passes cache-relative, forward-slash paths.
+ */
+function assertFetchablePath(relPath: string): void {
+  if (
+    relPath === "" || relPath.startsWith("/") || relPath.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relPath) || isTraversal(relPath)
+  ) {
+    throw new Error(
+      `fetchContent: ${JSON.stringify(relPath)} is not a cache-relative path`,
+    );
+  }
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -454,6 +474,7 @@ export function createSyncService(
     expectedChunkCount: number,
     expectedHash: string,
     chunkVersion: number,
+    consistent?: { signal?: AbortSignal },
   ): Promise<Uint8Array> {
     const { pk, skPrefix } = fileChunkPrefix(relPath, chunkVersion);
     const items: Array<{ sk: string; content: Uint8Array }> = [];
@@ -466,8 +487,13 @@ export function createSyncService(
             KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues: { ":pk": pk, ":prefix": skPrefix },
             ExclusiveStartKey: exclusiveStartKey,
+            ...(consistent ? { ConsistentRead: true } : {}),
           }),
-        ), { opLabel: `fetchChunks relPath=${relPath}` });
+          consistent ? { abortSignal: consistent.signal } : undefined,
+        ), {
+        opLabel: `fetchChunks relPath=${relPath}`,
+        signal: consistent?.signal,
+      });
       for (const item of result.Items ?? []) {
         items.push({
           sk: item.sk as string,
@@ -915,6 +941,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -922,6 +949,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };
@@ -990,6 +1018,42 @@ export function createSyncService(
       });
     },
 
+    async fetchContent(
+      relPath: string,
+      options?: DatastoreSyncOptions,
+    ): Promise<Uint8Array | null> {
+      assertFetchablePath(relPath);
+      return await withSpan("dynamodb-datastore fetchContent", {
+        [Attr.DATASTORE_FILE]: relPath,
+      }, async (span) => {
+        const signal = options?.signal;
+        await ensureInfrastructure();
+        // Strongly consistent reads, so a version another run just pushed is
+        // what comes back rather than an older replica's copy.
+        const { pk, sk } = fileMetaKey(relPath);
+        const result = await retryable(() =>
+          doc.send(
+            new GetCommand({
+              TableName: tableName,
+              Key: { pk, sk },
+              ConsistentRead: true,
+            }),
+            { abortSignal: signal },
+          ), { opLabel: `fetchContent relPath=${relPath}`, signal });
+        const item = result.Item;
+        if (!item || (item.deletedAt ?? null) !== null) return null;
+        const chunkCount = item.chunkCount ?? 0;
+        span.setAttribute(Attr.DATASTORE_CHUNKS, chunkCount);
+        return await fetchChunks(
+          relPath,
+          chunkCount,
+          item.hash,
+          item.chunkVersion ?? 0,
+          { signal },
+        );
+      });
+    },
+
     async preparePush(options?: DatastoreSyncOptions): Promise<PushManifest> {
       return await withSpan(
         "dynamodb-datastore preparePush",
@@ -1001,6 +1065,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -1008,6 +1073,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };

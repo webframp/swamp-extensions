@@ -85,6 +85,10 @@ interface DatastoreSyncService {
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
   clearDirty?(relPaths: readonly string[]): Promise<void>;
+  fetchContent?(
+    relPath: string,
+    options?: DatastoreSyncOptions,
+  ): Promise<Uint8Array | null>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -101,6 +105,7 @@ interface InternalPushManifest {
   snapshot: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;
+    markSeq: number;
     lastPulledSeq: number;
     lazyPullActive: boolean;
   };
@@ -183,6 +188,44 @@ const DATASTORE_SUBDIRS = [
 
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
+}
+
+/**
+ * Rejects a relPath fetchContent must not read: empty, absolute, or with a
+ * `..` segment. Core passes cache-relative, forward-slash paths.
+ */
+function assertFetchablePath(relPath: string): void {
+  if (
+    relPath === "" || relPath.startsWith("/") || relPath.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relPath) || isTraversal(relPath)
+  ) {
+    throw new Error(
+      `fetchContent: ${JSON.stringify(relPath)} is not a cache-relative path`,
+    );
+  }
+}
+
+/**
+ * Rejects with `signal`'s reason once it aborts, without waiting for `op`;
+ * `onAbort` lets the caller cancel the work `op` stands for.
+ */
+function abortable<T>(
+  op: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
+  if (!signal) return op;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort?.();
+      reject(signal.reason);
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    op.then(resolve, reject).finally(() =>
+      signal.removeEventListener("abort", abort)
+    );
+  });
 }
 
 /**
@@ -1257,6 +1300,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledSeq: number;
             lazyPullActive: boolean;
           };
@@ -1264,6 +1308,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledSeq: state.lastPulledSeq,
               lazyPullActive: state.lazyPullActive,
             };
@@ -1360,6 +1405,39 @@ export function createSyncService(
       });
     },
 
+    async fetchContent(
+      relPath: string,
+      options?: DatastoreSyncOptions,
+    ): Promise<Uint8Array | null> {
+      assertFetchablePath(relPath);
+      return await withSpan("valkey-datastore fetchContent", {
+        [Attr.DATASTORE_FILE]: relPath,
+      }, async () => {
+        const signal = options?.signal;
+        signal?.throwIfAborted();
+        // A delete drops the blob and sets deleted, in one pipeline that can
+        // fail partway; either half means the file is gone.
+        const deleted = await abortable(
+          commandSpan(
+            "HGET",
+            metaKey(prefix, relPath),
+            () => redis.hget(metaKey(prefix, relPath), "deleted"),
+          ),
+          signal,
+        );
+        if (deleted === "true") return null;
+        const blobData = await abortable(
+          commandSpan(
+            "GET",
+            blobKey(prefix, relPath),
+            () => redis.getBuffer(blobKey(prefix, relPath)),
+          ),
+          signal,
+        );
+        return blobData ? new Uint8Array(blobData) : null;
+      });
+    },
+
     async preparePush(options?: DatastoreSyncOptions): Promise<PushManifest> {
       return await withSpan(
         "valkey-datastore preparePush",
@@ -1370,6 +1448,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledSeq: number;
             lazyPullActive: boolean;
           };
@@ -1377,6 +1456,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledSeq: state.lastPulledSeq,
               lazyPullActive: state.lazyPullActive,
             };

@@ -1,7 +1,12 @@
 // ABOUTME: Unit tests for sidecar dirty tracking, sync service contract,
 // ABOUTME: and datastore provider interface conformance.
 
-import { assertEquals, assertExists, assertThrows } from "@std/assert";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertThrows,
+} from "@std/assert";
 import { Sidecar } from "./sidecar.ts";
 import { createSyncService } from "./sync.ts";
 import { datastore } from "./mod.ts";
@@ -40,7 +45,7 @@ Deno.test("sidecar: recordDirty without relPath sets bulkInvalidated", async () 
   try {
     const sidecar = new Sidecar(tempDir);
     // Clear the initial bulkInvalidated
-    await sidecar.clearDirty();
+    await sidecar.resetDirty();
     let state = await sidecar.read();
     assertEquals(state.bulkInvalidated, false);
 
@@ -68,12 +73,12 @@ Deno.test("sidecar: rejects path traversal in recordDirty", async () => {
   }
 });
 
-Deno.test("sidecar: clearDirty resets paths and bulkInvalidated", async () => {
+Deno.test("sidecar: resetDirty drops every mark and bulkInvalidated", async () => {
   const tempDir = await Deno.makeTempDir();
   try {
     const sidecar = new Sidecar(tempDir);
     await sidecar.recordDirty("data/t/m/d/1/raw");
-    await sidecar.clearDirty();
+    await sidecar.resetDirty();
     const state = await sidecar.read();
     assertEquals(state.dirtyPaths, []);
     assertEquals(state.bulkInvalidated, false);
@@ -152,7 +157,7 @@ Deno.test("sidecar: dirty paths cap triggers bulkInvalidated", async () => {
   try {
     const sidecar = new Sidecar(tempDir);
     // Clear initial bulkInvalidated
-    await sidecar.clearDirty();
+    await sidecar.resetDirty();
 
     // Fill to cap
     for (let i = 0; i < 200; i++) {
@@ -177,7 +182,7 @@ Deno.test("sidecar: clearPushed removes only pushed paths", async () => {
   const tempDir = await Deno.makeTempDir();
   try {
     const sidecar = new Sidecar(tempDir);
-    await sidecar.clearDirty();
+    await sidecar.resetDirty();
     await sidecar.recordDirty("data/a/1/raw");
     await sidecar.recordDirty("data/b/2/raw");
     await sidecar.recordDirty("data/c/3/raw");
@@ -224,7 +229,7 @@ Deno.test("sidecar: clearPushed bulk clears flag when no new paths", async () =>
   const tempDir = await Deno.makeTempDir();
   try {
     const sidecar = new Sidecar(tempDir);
-    await sidecar.clearDirty();
+    await sidecar.resetDirty();
     // No paths added — simulates clean bulk push with nothing concurrent
     await sidecar.recordDirty(undefined);
 
@@ -245,7 +250,7 @@ Deno.test("sidecar: clearPushed bulk with matching paths removes them", async ()
   const tempDir = await Deno.makeTempDir();
   try {
     const sidecar = new Sidecar(tempDir);
-    await sidecar.clearDirty();
+    await sidecar.resetDirty();
     await sidecar.recordDirty("data/a/1/raw");
     await sidecar.recordDirty("data/b/2/raw");
 
@@ -382,6 +387,95 @@ Deno.test("clearDirty drops exact marks from the sidecar without touching the da
     const state = await new Sidecar(tempDir).read();
     assertEquals(state.dirtyPaths, ["data/t/m/d/1/raw"]);
     assertEquals(state.bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("fetchContent rejects bad paths, an aborted signal and a failed query, never resolving null", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const down = () => Promise.reject(new Error("connection lost"));
+    // deno-lint-ignore no-explicit-any
+    const fakeSql = { unsafe: down } as any;
+    const svc = createSyncService(fakeSql, "s.files", tempDir);
+    for (const bad of ["data/../x", "/data/x", "", "C:/data/x"]) {
+      await assertRejects(() => svc.fetchContent!(bad));
+    }
+    await assertRejects(() =>
+      svc.fetchContent!("data/x", { signal: AbortSignal.abort() })
+    );
+    await assertRejects(() => svc.fetchContent!("data/x"));
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("sidecar: clearPushed keeps a path or bulk mark made after the push's snapshot", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const sidecar = new Sidecar(tempDir);
+    await sidecar.recordDirty("data/a/1/raw");
+    await sidecar.recordDirty("data/b/1/raw");
+    const snap = await sidecar.read();
+    await sidecar.recordDirty("data/a/1/raw");
+    await sidecar.clearPushed({
+      dirtyPaths: snap.dirtyPaths,
+      bulkInvalidated: true,
+      markSeq: snap.markSeq,
+    });
+    let state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/a/1/raw"]);
+    assertEquals(state.bulkInvalidated, true);
+
+    await sidecar.recordDirty(undefined);
+    const bulkSnap = await sidecar.read();
+    await sidecar.clearPushed({
+      dirtyPaths: bulkSnap.dirtyPaths,
+      bulkInvalidated: true,
+      markSeq: bulkSnap.markSeq,
+    });
+    state = await sidecar.read();
+    assertEquals(state.dirtyPaths, []);
+    assertEquals(state.bulkInvalidated, false);
+
+    await sidecar.recordDirty(undefined);
+    const lateSnap = await sidecar.read();
+    await sidecar.recordDirty(undefined);
+    await sidecar.clearPushed({
+      dirtyPaths: [],
+      bulkInvalidated: true,
+      markSeq: lateSnap.markSeq,
+    });
+    assertEquals((await sidecar.read()).bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("sidecar: a state file written before mark sequences still loads", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(
+      `${tempDir}/.datastore-sync-state.json`,
+      JSON.stringify({
+        version: 1,
+        dirtyPaths: ["data/a/1/raw"],
+        bulkInvalidated: false,
+        lazyPullActive: false,
+      }),
+    );
+    const sidecar = new Sidecar(tempDir);
+    let state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/a/1/raw"]);
+    assertEquals(state.markSeq, 0);
+    await sidecar.clearPushed({
+      dirtyPaths: ["data/a/1/raw"],
+      bulkInvalidated: false,
+      markSeq: state.markSeq,
+    });
+    state = await sidecar.read();
+    assertEquals(state.dirtyPaths, []);
   } finally {
     await Deno.remove(tempDir, { recursive: true });
   }

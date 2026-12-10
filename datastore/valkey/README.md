@@ -138,7 +138,7 @@ Three layers are instrumented:
   deliberately not instrumented — a lock held for minutes would otherwise bury
   the trace in periodic `PEXPIRE` spans.
 - **Sync** — `valkey-datastore pullChanged` / `pushChanged` / `hydrateFile` /
-  `preparePush` / `commitPush`, with `datastore.files_pulled`,
+  `fetchContent` / `preparePush` / `commitPush`, with `datastore.files_pulled`,
   `datastore.files_pushed`, `datastore.files_deleted`, `datastore.paths`,
   `datastore.truncated`, `datastore.seq`, and `datastore.fast_path_hit`.
 

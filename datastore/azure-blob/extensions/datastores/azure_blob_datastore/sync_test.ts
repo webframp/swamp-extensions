@@ -1,4 +1,8 @@
-import { assertEquals, assertExists } from "jsr:@std/assert@1.0.19";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+} from "jsr:@std/assert@1.0.19";
 import { BlobClient } from "./rest_client.ts";
 import { createSyncService, encodeBlobName } from "./sync.ts";
 import { Sidecar } from "./sidecar.ts";
@@ -556,5 +560,211 @@ Deno.test("clearDirty drops a refused push's marks, so the next push keeps the p
 Deno.test("clearDirty keeps marks it was not given and a mark made after the call", async () => {
   await withHarness(async ({ client }) => {
     await assertClearDirtyKeepsOtherMarks((p) => sync(client, p));
+  });
+});
+
+// fetchContent: core reads the remote's copy through it to restore what a
+// refused push undid, and only then calls clearDirty.
+async function assertFetchContentContract(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB]) => {
+    const writer = mk(cacheA);
+    const reader = mk(cacheB);
+    const rel = "data/test-model/m1/fetch/1/raw";
+    const gone = "data/test-model/m1/fetch/2/raw";
+    await writeRel(cacheA, rel, "remote");
+    await writeRel(cacheA, gone, "doomed");
+    await writer.markDirty({ relPath: rel });
+    await writer.markDirty({ relPath: gone });
+    assertEquals(await writer.pushChanged(), 2);
+    await writer.pullChanged();
+    await Deno.remove(`${cacheA}/${gone}`);
+    await writer.markDirty({ relPath: gone });
+    assertEquals(await writer.pushChanged(), 1);
+
+    const fetched = await reader.fetchContent!(rel);
+    assertEquals(new TextDecoder().decode(fetched!), "remote");
+    assertEquals(await reader.fetchContent!(gone), null);
+    assertEquals(await reader.fetchContent!("data/never/written"), null);
+    // Reading writes nothing into the cache.
+    for await (const entry of Deno.readDir(cacheB)) {
+      assertEquals(entry.name.startsWith("data"), false);
+    }
+
+    for (const bad of [`data/../${rel}`, `/${rel}`, "", "C:/data/x"]) {
+      await assertRejects(() => reader.fetchContent!(bad));
+    }
+    await assertRejects(() =>
+      reader.fetchContent!(rel, { signal: AbortSignal.abort() })
+    );
+  });
+}
+
+async function assertRefusedPushRestore(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    const second = mk(cacheB);
+    await first.pushChanged();
+    await writeRel(cacheB, CLEAR_VERSION_RAW, "peer");
+    await second.markDirty({ relPath: CLEAR_VERSION_RAW });
+    assertEquals(await second.pushChanged(), 1);
+    await first.pullChanged();
+
+    // What core does for a refused push: mark, discard the version, restore
+    // the remote's copy through fetchContent, then clear the marks.
+    await first.markDirty({ relPath: CLEAR_NAME_DIR });
+    await first.markDirty({ relPath: CLEAR_VERSION_RAW });
+    await Deno.remove(`${cacheA}/${CLEAR_NAME_DIR}`, { recursive: true });
+    const restored = await first.fetchContent!(CLEAR_VERSION_RAW);
+    await writeRel(
+      cacheA,
+      CLEAR_VERSION_RAW,
+      new TextDecoder().decode(restored!),
+    );
+    await first.clearDirty!([CLEAR_NAME_DIR, CLEAR_VERSION_RAW]);
+    assertEquals(await first.pushChanged(), 0);
+
+    await mk(cacheC).pullChanged();
+    assertEquals(
+      await Deno.readTextFile(`${cacheC}/${CLEAR_VERSION_RAW}`),
+      "peer",
+    );
+  });
+}
+
+Deno.test("fetchContent returns the remote's bytes and null for missing or deleted files, and writes nothing locally", async () => {
+  await withHarness(async ({ client }) => {
+    await assertFetchContentContract((p) => sync(client, p));
+  });
+});
+
+Deno.test("fetchContent rejects, never null, when the index lists a file whose blob is gone", async () => {
+  await withHarness(async ({ client, cachePath, mock }) => {
+    const svc = sync(client, cachePath);
+    const rel = "data/t/m/d/1/raw";
+    await writeRel(cachePath, rel, "bytes");
+    await svc.markDirty({ relPath: rel });
+    assertEquals(await svc.pushChanged(), 1);
+    mock.blobs.delete(`/${CONTAINER}/${PREFIX}/${rel}`);
+    await assertRejects(() => svc.fetchContent!(rel));
+  });
+});
+
+Deno.test("a refused push restored through fetchContent and cleared by clearDirty keeps the peer's version", async () => {
+  await withHarness(async ({ client }) => {
+    await assertRefusedPushRestore((p) => sync(client, p));
+  });
+});
+
+// A mark made while a push is under way must outlive that push.
+async function assertMarksDuringPushSurvive(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    await first.pushChanged();
+    const rel = "data/test-model/m1/during/1/raw";
+    await writeRel(cacheA, rel, "v1");
+    await first.markDirty({ relPath: rel });
+    const manifest = await first.preparePush();
+    // The same path rewritten and marked again before the commit.
+    await writeRel(cacheA, rel, "v2");
+    await first.markDirty({ relPath: rel });
+    await first.commitPush(manifest);
+    assertEquals(await first.pushChanged(), 1);
+    await mk(cacheB).pullChanged();
+    assertEquals(await Deno.readTextFile(`${cacheB}/${rel}`), "v2");
+
+    // A fresh cache starts bulk; a bulk mark made before the commit stays.
+    const fresh = mk(cacheC);
+    const x = "data/test-model/m2/x/1/raw";
+    const y = "data/test-model/m2/y/1/raw";
+    await writeRel(cacheC, x, "x");
+    const bulkManifest = await fresh.preparePush();
+    await writeRel(cacheC, y, "y");
+    await fresh.markDirty();
+    await fresh.commitPush(bulkManifest);
+    assertEquals((await fresh.pushChanged() ?? 0) > 0, true);
+    await mk(cacheB).pullChanged();
+    assertEquals(await Deno.readTextFile(`${cacheB}/${y}`), "y");
+  });
+}
+
+Deno.test("sidecar: clearPushed keeps a path or bulk mark made after the push's snapshot", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const sidecar = new Sidecar(tempDir);
+    await sidecar.recordDirty("data/a/1/raw");
+    await sidecar.recordDirty("data/b/1/raw");
+    const snap = await sidecar.read();
+    await sidecar.recordDirty("data/a/1/raw");
+    await sidecar.clearPushed({
+      dirtyPaths: snap.dirtyPaths,
+      bulkInvalidated: true,
+      markSeq: snap.markSeq,
+    });
+    let state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/a/1/raw"]);
+    assertEquals(state.bulkInvalidated, true);
+
+    await sidecar.recordDirty(undefined);
+    const bulkSnap = await sidecar.read();
+    await sidecar.clearPushed({
+      dirtyPaths: bulkSnap.dirtyPaths,
+      bulkInvalidated: true,
+      markSeq: bulkSnap.markSeq,
+    });
+    state = await sidecar.read();
+    assertEquals(state.dirtyPaths, []);
+    assertEquals(state.bulkInvalidated, false);
+
+    await sidecar.recordDirty(undefined);
+    const lateSnap = await sidecar.read();
+    await sidecar.recordDirty(undefined);
+    await sidecar.clearPushed({
+      dirtyPaths: [],
+      bulkInvalidated: true,
+      markSeq: lateSnap.markSeq,
+    });
+    assertEquals((await sidecar.read()).bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("sidecar: a state file written before mark sequences still loads", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(
+      `${tempDir}/.datastore-sync-state.json`,
+      JSON.stringify({
+        version: 1,
+        dirtyPaths: ["data/a/1/raw"],
+        bulkInvalidated: false,
+        lazyPullActive: false,
+      }),
+    );
+    const sidecar = new Sidecar(tempDir);
+    let state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/a/1/raw"]);
+    assertEquals(state.markSeq, 0);
+    await sidecar.clearPushed({
+      dirtyPaths: ["data/a/1/raw"],
+      bulkInvalidated: false,
+      markSeq: state.markSeq,
+    });
+    state = await sidecar.read();
+    assertEquals(state.dirtyPaths, []);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("marks made while a push is under way outlive it", async () => {
+  await withHarness(async ({ client }) => {
+    await assertMarksDuringPushSurvive((p) => sync(client, p));
   });
 });

@@ -836,3 +836,153 @@ Deno.test({
     });
   },
 });
+
+// fetchContent: core reads the remote's copy through it to restore what a
+// refused push undid, and only then calls clearDirty.
+async function assertFetchContentContract(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB]) => {
+    const writer = mk(cacheA);
+    const reader = mk(cacheB);
+    const rel = "data/test-model/m1/fetch/1/raw";
+    const gone = "data/test-model/m1/fetch/2/raw";
+    await writeRel(cacheA, rel, "remote");
+    await writeRel(cacheA, gone, "doomed");
+    await writer.markDirty({ relPath: rel });
+    await writer.markDirty({ relPath: gone });
+    assertEquals(await writer.pushChanged(), 2);
+    await writer.pullChanged();
+    await Deno.remove(`${cacheA}/${gone}`);
+    await writer.markDirty({ relPath: gone });
+    assertEquals(await writer.pushChanged(), 1);
+
+    const fetched = await reader.fetchContent!(rel);
+    assertEquals(new TextDecoder().decode(fetched!), "remote");
+    assertEquals(await reader.fetchContent!(gone), null);
+    assertEquals(await reader.fetchContent!("data/never/written"), null);
+    // Reading writes nothing into the cache.
+    for await (const entry of Deno.readDir(cacheB)) {
+      assertEquals(entry.name.startsWith("data"), false);
+    }
+
+    for (const bad of [`data/../${rel}`, `/${rel}`, "", "C:/data/x"]) {
+      await assertRejects(() => reader.fetchContent!(bad));
+    }
+    await assertRejects(() =>
+      reader.fetchContent!(rel, { signal: AbortSignal.abort() })
+    );
+  });
+}
+
+async function assertRefusedPushRestore(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    const second = mk(cacheB);
+    await first.pushChanged();
+    await writeRel(cacheB, CLEAR_VERSION_RAW, "peer");
+    await second.markDirty({ relPath: CLEAR_VERSION_RAW });
+    assertEquals(await second.pushChanged(), 1);
+    await first.pullChanged();
+
+    // What core does for a refused push: mark, discard the version, restore
+    // the remote's copy through fetchContent, then clear the marks.
+    await first.markDirty({ relPath: CLEAR_NAME_DIR });
+    await first.markDirty({ relPath: CLEAR_VERSION_RAW });
+    await Deno.remove(`${cacheA}/${CLEAR_NAME_DIR}`, { recursive: true });
+    const restored = await first.fetchContent!(CLEAR_VERSION_RAW);
+    await writeRel(
+      cacheA,
+      CLEAR_VERSION_RAW,
+      new TextDecoder().decode(restored!),
+    );
+    await first.clearDirty!([CLEAR_NAME_DIR, CLEAR_VERSION_RAW]);
+    assertEquals(await first.pushChanged(), 0);
+
+    await mk(cacheC).pullChanged();
+    assertEquals(
+      await Deno.readTextFile(`${cacheC}/${CLEAR_VERSION_RAW}`),
+      "peer",
+    );
+  });
+}
+
+Deno.test({
+  name:
+    "integration: fetchContent returns the remote's bytes and null for missing or deleted files, and writes nothing locally",
+  ignore: !TEST_URL,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    await withSchema(async (sql, filesTable) => {
+      await assertFetchContentContract((p) =>
+        createSyncService(sql, filesTable, p)
+      );
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "integration: a refused push restored through fetchContent and cleared by clearDirty keeps the peer's version",
+  ignore: !TEST_URL,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    await withSchema(async (sql, filesTable) => {
+      await assertRefusedPushRestore((p) =>
+        createSyncService(sql, filesTable, p)
+      );
+    });
+  },
+});
+
+// A mark made while a push is under way must outlive that push.
+async function assertMarksDuringPushSurvive(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    await first.pushChanged();
+    const rel = "data/test-model/m1/during/1/raw";
+    await writeRel(cacheA, rel, "v1");
+    await first.markDirty({ relPath: rel });
+    const manifest = await first.preparePush();
+    // The same path rewritten and marked again before the commit.
+    await writeRel(cacheA, rel, "v2");
+    await first.markDirty({ relPath: rel });
+    await first.commitPush(manifest);
+    assertEquals(await first.pushChanged(), 1);
+    await mk(cacheB).pullChanged();
+    assertEquals(await Deno.readTextFile(`${cacheB}/${rel}`), "v2");
+
+    // A fresh cache starts bulk; a bulk mark made before the commit stays.
+    const fresh = mk(cacheC);
+    const x = "data/test-model/m2/x/1/raw";
+    const y = "data/test-model/m2/y/1/raw";
+    await writeRel(cacheC, x, "x");
+    const bulkManifest = await fresh.preparePush();
+    await writeRel(cacheC, y, "y");
+    await fresh.markDirty();
+    await fresh.commitPush(bulkManifest);
+    assertEquals((await fresh.pushChanged() ?? 0) > 0, true);
+    await mk(cacheB).pullChanged();
+    assertEquals(await Deno.readTextFile(`${cacheB}/${y}`), "y");
+  });
+}
+
+Deno.test({
+  name: "integration: marks made while a push is under way outlive it",
+  ignore: !TEST_URL,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    await withSchema(async (sql, filesTable) => {
+      await assertMarksDuringPushSurvive((p) =>
+        createSyncService(sql, filesTable, p)
+      );
+    });
+  },
+});
