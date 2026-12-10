@@ -631,6 +631,8 @@ Deno.test({
         await seedFile(cachePath, "data/m/i/a.json", "a");
         await seedFile(cachePath, "data/m/i/b.json", "b");
         await svc.pushChanged();
+        // A full walk deletes only paths this cache's last pull saw.
+        await svc.pullChanged();
 
         // Remove one file and force a full walk so the deletion is detected.
         await Deno.remove(`${cachePath}/data/m/i/b.json`);

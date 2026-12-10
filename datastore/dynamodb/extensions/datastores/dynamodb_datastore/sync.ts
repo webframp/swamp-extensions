@@ -107,8 +107,10 @@ export interface TwoPhaseSyncService extends DatastoreSyncService {
 }
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -122,6 +124,16 @@ const DATASTORE_SUBDIRS = [
   "logs",
   "files",
 ] as const;
+
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
 
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
@@ -855,6 +867,7 @@ export function createSyncService(
       const watermark = new Date(lastPulledAt);
       for (const [relPath, meta] of remotePaths) {
         if (localPathSet.has(relPath) || meta.deletedAt !== null) continue;
+        if (relPaths === null && !isWalkedPath(relPath)) continue;
         if (meta.updatedAt > watermark) continue;
         toTombstone.push(relPath);
       }
@@ -1027,7 +1040,8 @@ export function createSyncService(
         [Attr.DATASTORE_FILE]: relPath,
       }, async (span) => {
         const signal = options?.signal;
-        await ensureInfrastructure();
+        // No ensureInfrastructure: a read must not create the table, and a
+        // missing one rejects rather than reading as a missing file.
         // Strongly consistent reads, so a version another run just pushed is
         // what comes back rather than an older replica's copy.
         const { pk, sk } = fileMetaKey(relPath);

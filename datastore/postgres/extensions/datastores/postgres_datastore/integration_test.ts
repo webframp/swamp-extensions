@@ -986,3 +986,61 @@ Deno.test({
     });
   },
 });
+
+// A full walk tombstones only what this cache's last pull saw, under the
+// directories it walked; config/ and auto-definitions/ are walked too.
+async function assertFullWalkDeletesOnlyWhatItSaw(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    const peer = mk(cacheB);
+    // A fresh sidecar is bulk-invalidated; push once so marks are exact.
+    await first.pushChanged();
+    const config = "config/models/x.yaml";
+    const auto = "auto-definitions/models/y.yaml";
+    // Outside every directory a full walk reads, as a namespace's data is.
+    const unwalked = "ns/data/test-model/m1/w/1/raw";
+    await writeRel(cacheA, config, "model: x");
+    await writeRel(cacheA, auto, "model: y");
+    await writeRel(cacheA, unwalked, "ns");
+    await first.markDirty({ relPath: config });
+    await first.markDirty({ relPath: auto });
+    await first.markDirty({ relPath: unwalked });
+    assertEquals(await first.pushChanged(), 3);
+    await Deno.remove(`${cacheA}/ns`, { recursive: true });
+    await first.pullChanged();
+
+    // The peer writes after first's pull, and a fresh cache has never pulled.
+    const newer = "data/test-model/m1/newer/1/raw";
+    await writeRel(cacheB, newer, "peer");
+    await peer.markDirty({ relPath: newer });
+    assertEquals(await peer.pushChanged(), 1);
+    const fresh = mk(cacheC);
+    await writeRel(cacheC, "data/test-model/m9/own/1/raw", "own");
+    assertEquals(await fresh.pushChanged(), 1);
+
+    // A full walk from first sends one new file and deletes nothing.
+    await first.markDirty();
+    await writeRel(cacheA, "data/test-model/m2/z/1/raw", "z");
+    assertEquals(await first.pushChanged(), 1);
+    for (const rel of [config, auto, unwalked, newer]) {
+      assertEquals((await first.fetchContent!(rel)) !== null, true, rel);
+    }
+  });
+}
+
+Deno.test({
+  name:
+    "integration: a full walk deletes only what this cache's last pull saw, config included",
+  ignore: !TEST_URL,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    await withSchema(async (sql, filesTable) => {
+      await assertFullWalkDeletesOnlyWhatItSaw((p) =>
+        createSyncService(sql, filesTable, p)
+      );
+    });
+  },
+});

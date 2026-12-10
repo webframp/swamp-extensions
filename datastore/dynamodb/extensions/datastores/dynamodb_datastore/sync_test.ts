@@ -678,8 +678,10 @@ Deno.test("sidecar: clearPushed keeps a path or bulk mark made after the push's 
       markSeq: snap.markSeq,
     });
     let state = await sidecar.read();
+    // The re-marked path keeps its own mark, so the bulk mark the snapshot
+    // carried can go.
     assertEquals(state.dirtyPaths, ["data/a/1/raw"]);
-    assertEquals(state.bulkInvalidated, true);
+    assertEquals(state.bulkInvalidated, false);
 
     await sidecar.recordDirty(undefined);
     const bulkSnap = await sidecar.read();
@@ -738,4 +740,118 @@ Deno.test("marks made while a push is under way outlive it", async () => {
   await withHarness(async ({ doc }) => {
     await assertMarksDuringPushSurvive((p) => sync(doc, p));
   });
+});
+
+// A full walk tombstones only what this cache's last pull saw, under the
+// directories it walked; config/ and auto-definitions/ are walked too.
+async function assertFullWalkDeletesOnlyWhatItSaw(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    const peer = mk(cacheB);
+    // A fresh sidecar is bulk-invalidated; push once so marks are exact.
+    await first.pushChanged();
+    const config = "config/models/x.yaml";
+    const auto = "auto-definitions/models/y.yaml";
+    // Outside every directory a full walk reads, as a namespace's data is.
+    const unwalked = "ns/data/test-model/m1/w/1/raw";
+    await writeRel(cacheA, config, "model: x");
+    await writeRel(cacheA, auto, "model: y");
+    await writeRel(cacheA, unwalked, "ns");
+    await first.markDirty({ relPath: config });
+    await first.markDirty({ relPath: auto });
+    await first.markDirty({ relPath: unwalked });
+    assertEquals(await first.pushChanged(), 3);
+    await Deno.remove(`${cacheA}/ns`, { recursive: true });
+    await first.pullChanged();
+
+    // The peer writes after first's pull, and a fresh cache has never pulled.
+    const newer = "data/test-model/m1/newer/1/raw";
+    await writeRel(cacheB, newer, "peer");
+    await peer.markDirty({ relPath: newer });
+    assertEquals(await peer.pushChanged(), 1);
+    const fresh = mk(cacheC);
+    await writeRel(cacheC, "data/test-model/m9/own/1/raw", "own");
+    assertEquals(await fresh.pushChanged(), 1);
+
+    // A full walk from first sends one new file and deletes nothing.
+    await first.markDirty();
+    await writeRel(cacheA, "data/test-model/m2/z/1/raw", "z");
+    assertEquals(await first.pushChanged(), 1);
+    for (const rel of [config, auto, unwalked, newer]) {
+      assertEquals((await first.fetchContent!(rel)) !== null, true, rel);
+    }
+  });
+}
+
+Deno.test("sidecar: clearPushed clears nothing when the state file was reset since the snapshot", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const sidecar = new Sidecar(tempDir);
+    for (let i = 0; i < 5; i++) await sidecar.recordDirty(`data/a/${i}/raw`);
+    const snap = await sidecar.read();
+    await Deno.remove(`${tempDir}/.datastore-sync-state.json`);
+    await sidecar.recordDirty("data/a/0/raw");
+    await sidecar.clearPushed({
+      dirtyPaths: snap.dirtyPaths,
+      bulkInvalidated: true,
+      markSeq: snap.markSeq,
+    });
+    const state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/a/0/raw"]);
+    assertEquals(state.bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("sidecar: two instances on one cache share an update chain", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const one = new Sidecar(tempDir);
+    const two = new Sidecar(tempDir);
+    const paths = Array.from({ length: 20 }, (_, i) => `data/p/${i}/raw`);
+    await Promise.all(
+      paths.map((p, i) => (i % 2 ? one : two).recordDirty(p)),
+    );
+    const state = await one.read();
+    assertEquals([...state.dirtyPaths].sort(), [...paths].sort());
+    assertEquals(state.markSeq, paths.length);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("a full walk deletes only what this cache's last pull saw, config included", async () => {
+  await withHarness(async ({ doc }) => {
+    await assertFullWalkDeletesOnlyWhatItSaw((p) => sync(doc, p));
+  });
+});
+
+Deno.test("fetchContent rejects when its signal aborts mid-read", async () => {
+  // Answers nothing until aborted, as a stalled DynamoDB call would.
+  const stalled = {
+    send: (_command: unknown, options?: { abortSignal?: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        options?.abortSignal?.addEventListener(
+          "abort",
+          () => reject(options.abortSignal!.reason),
+        );
+      }),
+  } as unknown as DynamoDBDocumentClient;
+  const cachePath = await Deno.makeTempDir();
+  try {
+    const controller = new AbortController();
+    const read = sync(stalled, cachePath).fetchContent!("data/t/m/d/1/raw", {
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(new Error("deadline")), 20);
+    const started = Date.now();
+    await assertRejects(() => read);
+    // Promptly, not after a client timeout.
+    assertEquals(Date.now() - started < 1_000, true);
+  } finally {
+    await Deno.remove(cachePath, { recursive: true });
+  }
 });

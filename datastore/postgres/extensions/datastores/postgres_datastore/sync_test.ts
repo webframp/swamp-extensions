@@ -392,7 +392,7 @@ Deno.test("clearDirty drops exact marks from the sidecar without touching the da
   }
 });
 
-Deno.test("fetchContent rejects bad paths, an aborted signal and a failed query, never resolving null", async () => {
+Deno.test("fetchContent rejects bad paths and an already aborted signal", async () => {
   const tempDir = await Deno.makeTempDir();
   try {
     const down = () => Promise.reject(new Error("connection lost"));
@@ -405,7 +405,6 @@ Deno.test("fetchContent rejects bad paths, an aborted signal and a failed query,
     await assertRejects(() =>
       svc.fetchContent!("data/x", { signal: AbortSignal.abort() })
     );
-    await assertRejects(() => svc.fetchContent!("data/x"));
   } finally {
     await Deno.remove(tempDir, { recursive: true });
   }
@@ -425,8 +424,10 @@ Deno.test("sidecar: clearPushed keeps a path or bulk mark made after the push's 
       markSeq: snap.markSeq,
     });
     let state = await sidecar.read();
+    // The re-marked path keeps its own mark, so the bulk mark the snapshot
+    // carried can go.
     assertEquals(state.dirtyPaths, ["data/a/1/raw"]);
-    assertEquals(state.bulkInvalidated, true);
+    assertEquals(state.bulkInvalidated, false);
 
     await sidecar.recordDirty(undefined);
     const bulkSnap = await sidecar.read();
@@ -479,4 +480,111 @@ Deno.test("sidecar: a state file written before mark sequences still loads", asy
   } finally {
     await Deno.remove(tempDir, { recursive: true });
   }
+});
+
+Deno.test("sidecar: clearPushed clears nothing when the state file was reset since the snapshot", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const sidecar = new Sidecar(tempDir);
+    for (let i = 0; i < 5; i++) await sidecar.recordDirty(`data/a/${i}/raw`);
+    const snap = await sidecar.read();
+    await Deno.remove(`${tempDir}/.datastore-sync-state.json`);
+    await sidecar.recordDirty("data/a/0/raw");
+    await sidecar.clearPushed({
+      dirtyPaths: snap.dirtyPaths,
+      bulkInvalidated: true,
+      markSeq: snap.markSeq,
+    });
+    const state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/a/0/raw"]);
+    assertEquals(state.bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("sidecar: two instances on one cache share an update chain", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const one = new Sidecar(tempDir);
+    const two = new Sidecar(tempDir);
+    const paths = Array.from({ length: 20 }, (_, i) => `data/p/${i}/raw`);
+    await Promise.all(
+      paths.map((p, i) => (i % 2 ? one : two).recordDirty(p)),
+    );
+    const state = await one.read();
+    assertEquals([...state.dirtyPaths].sort(), [...paths].sort());
+    assertEquals(state.markSeq, paths.length);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+/**
+ * A fake postgres.js `sql` for fetchContent: each query is a thenable with
+ * `cancel`, answered by `answer` or left pending, and every query is recorded.
+ */
+function fakeFetchSql(answer: (query: string) => Promise<unknown[]> | null) {
+  const queries: string[] = [];
+  let cancelled = 0;
+  const sql = {
+    unsafe(query: string) {
+      queries.push(query);
+      const pending = answer(query) ?? new Promise<unknown[]>(() => {});
+      return Object.assign(pending, {
+        cancel: () => {
+          cancelled++;
+        },
+      });
+    },
+  };
+  // deno-lint-ignore no-explicit-any
+  return { sql: sql as any, queries, cancelled: () => cancelled };
+}
+
+Deno.test("fetchContent reads one live row, copies its bytes, and runs no DDL", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const content = new Uint8Array([1, 2, 3]);
+    const fake = fakeFetchSql(() => Promise.resolve([{ content }]));
+    const svc = createSyncService(fake.sql, "s.files", tempDir);
+    const bytes = await svc.fetchContent!("data/t/m/d/1/raw");
+    assertEquals(bytes, new Uint8Array([1, 2, 3]));
+    assertEquals(bytes === content, false);
+    assertEquals(fake.queries.length, 1);
+    assertEquals(fake.queries[0].includes("deleted_at IS NULL"), true);
+    // Nothing was written to the cache.
+    assertEquals([...Deno.readDirSync(tempDir)].length, 0);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("fetchContent reads no live row as a missing file", async () => {
+  const fake = fakeFetchSql(() => Promise.resolve([]));
+  const svc = createSyncService(fake.sql, "s.files", "/tmp/pg-cache");
+  assertEquals(await svc.fetchContent!("data/t/m/d/1/raw"), null);
+});
+
+Deno.test("fetchContent rejects a failed query, never resolving null", async () => {
+  const fake = fakeFetchSql(() =>
+    Promise.reject(new Error('relation "s.files" does not exist'))
+  );
+  const svc = createSyncService(fake.sql, "s.files", "/tmp/pg-cache");
+  await assertRejects(() => svc.fetchContent!("data/t/m/d/1/raw"));
+});
+
+Deno.test("fetchContent rejects and cancels the query when its signal aborts mid-read", async () => {
+  const fake = fakeFetchSql(() => null);
+  const svc = createSyncService(fake.sql, "s.files", "/tmp/pg-cache");
+  const controller = new AbortController();
+  const read = svc.fetchContent!("data/t/m/d/1/raw", {
+    signal: controller.signal,
+  });
+  setTimeout(() => controller.abort(new Error("deadline")), 20);
+  const started = Date.now();
+  await assertRejects(() => read);
+  // Promptly, not after a client timeout.
+  assertEquals(Date.now() - started < 1_000, true);
+  assertEquals(fake.cancelled(), 1);
 });

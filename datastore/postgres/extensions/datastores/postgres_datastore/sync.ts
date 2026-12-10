@@ -82,8 +82,10 @@ interface PushCounts {
 }
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -97,6 +99,16 @@ const DATASTORE_SUBDIRS = [
   "logs",
   "files",
 ] as const;
+
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
 
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
@@ -661,7 +673,7 @@ export function createSyncService(
       );
       for (const r of tombstoneRows) {
         const path = r.path as string;
-        if (!localPathSet.has(path)) {
+        if (!localPathSet.has(path) && isWalkedPath(path)) {
           remoteOnlyPaths.set(path, {
             hash: r.hash as string,
             deletedAt: r.deleted_at,
@@ -1140,7 +1152,8 @@ export function createSyncService(
       }, async () => {
         const signal = options?.signal;
         signal?.throwIfAborted();
-        await abortable(ready(), signal);
+        // No ready(): a read must not run DDL, and a missing table rejects
+        // rather than reading as a missing file.
         const rows: postgres.Row[] = await sqlSpan(
           "fetchOneFile",
           "SELECT",

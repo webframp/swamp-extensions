@@ -85,8 +85,10 @@ export interface TwoPhaseSyncService extends DatastoreSyncService {
 }
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -100,6 +102,16 @@ const DATASTORE_SUBDIRS = [
   "logs",
   "files",
 ] as const;
+
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
 
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
@@ -762,6 +774,7 @@ export function createSyncService(
       const watermark = new Date(lastPulledAt);
       for (const [relPath, meta] of remotePathsResolved) {
         if (localPathSet.has(relPath) || meta.deletedAt !== null) continue;
+        if (relPaths === null && !isWalkedPath(relPath)) continue;
         if (new Date(meta.updatedAt) > watermark) continue;
         toTombstone.push(relPath);
       }
@@ -996,7 +1009,15 @@ export function createSyncService(
         if (!meta || meta.deletedAt !== null) return null;
         // An index entry whose blob is gone is a broken remote, not a missing
         // file, so fetchBlob's non-200 rejection stands.
-        return await fetchBlob(relPath, signal);
+        const bytes = await fetchBlob(relPath, signal);
+        // A push writes blobs before it commits the shard, so a blob that does
+        // not match its entry belongs to a push still in flight.
+        if (await sha256Hex(bytes) !== meta.hash) {
+          throw new Error(
+            `fetchContent ${relPath}: the blob does not match its index entry`,
+          );
+        }
+        return bytes;
       });
     },
 

@@ -170,8 +170,10 @@ function lockKey(prefix: string, key: string): string {
 // -- Utilities --
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -185,6 +187,16 @@ const DATASTORE_SUBDIRS = [
   "logs",
   "files",
 ] as const;
+
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
 
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
@@ -675,6 +687,31 @@ export function createSyncService(
   }
 
   /**
+   * Returns live paths whose score (write-seq) is at most `upToSeq`: the ones
+   * a pull that recorded `upToSeq` saw.
+   */
+  async function pathsUpToSeq(
+    upToSeq: number,
+  ): Promise<{ paths: string[]; truncated: boolean }> {
+    const raw = await commandSpan(
+      "ZRANGEBYSCORE",
+      pathIdx,
+      () =>
+        redis.zrangebyscore(
+          pathIdx,
+          "-inf",
+          String(upToSeq),
+          "LIMIT",
+          0,
+          PATH_LIMIT + 1,
+        ),
+    );
+    const truncated = raw.length > PATH_LIMIT;
+    if (truncated) raw.length = PATH_LIMIT;
+    return { paths: await filterDeleted(raw), truncated };
+  }
+
+  /**
    * Returns paths whose score (write-seq) is strictly greater than `sinceSeq`.
    * Used by pullChanged to fetch only paths that changed since the last pull.
    */
@@ -790,6 +827,8 @@ export function createSyncService(
   }
 
   async function collectFullWalkDiff(
+    lastPulledSeq: number,
+    lazyPullActive: boolean,
     signal?: AbortSignal,
   ): Promise<{
     toPush: Array<{ relPath: string; hash: string; bytes: Uint8Array }>;
@@ -867,11 +906,25 @@ export function createSyncService(
     }
 
     // Files in remote but not local = tombstones
+    // A remote path the cache lacks is a local delete only if this cache's last
+    // full pull saw it: never on a cache that has not pulled or hydrates
+    // lazily, never for a path a peer wrote after that pull, and never outside
+    // the directories this walk read.
     const localPathSet = new Set(localFiles.keys());
     const toDelete: string[] = [];
-    for (const remotePath of remotePaths) {
-      if (!localPathSet.has(remotePath)) {
-        toDelete.push(remotePath);
+    if (lastPulledSeq > 0 && !lazyPullActive) {
+      const { paths: seen, truncated: seenTruncated } = await pathsUpToSeq(
+        lastPulledSeq,
+      );
+      if (seenTruncated) {
+        throw new Error(
+          `Remote path index exceeds ${PATH_LIMIT} entries; full diff is unsafe`,
+        );
+      }
+      for (const remotePath of seen) {
+        if (!localPathSet.has(remotePath) && isWalkedPath(remotePath)) {
+          toDelete.push(remotePath);
+        }
       }
     }
 
@@ -1318,7 +1371,11 @@ export function createSyncService(
           let pushed = 0;
           let deleted = 0;
           if (snapshot.bulkInvalidated) {
-            const diff = await collectFullWalkDiff(signal);
+            const diff = await collectFullWalkDiff(
+              snapshot.lastPulledSeq,
+              snapshot.lazyPullActive,
+              signal,
+            );
             const counts = await applyChanges(
               diff.toPush,
               diff.toDelete,
@@ -1415,17 +1472,18 @@ export function createSyncService(
       }, async () => {
         const signal = options?.signal;
         signal?.throwIfAborted();
-        // A delete drops the blob and sets deleted, in one pipeline that can
-        // fail partway; either half means the file is gone.
-        const deleted = await abortable(
+        // The metadata hash decides: no entry or a deleted one is a missing
+        // file. A delete drops the blob and marks the entry in one pipeline
+        // that can fail partway, so either half means the file is gone.
+        const meta = await abortable(
           commandSpan(
-            "HGET",
+            "HGETALL",
             metaKey(prefix, relPath),
-            () => redis.hget(metaKey(prefix, relPath), "deleted"),
+            () => redis.hgetall(metaKey(prefix, relPath)),
           ),
           signal,
         );
-        if (deleted === "true") return null;
+        if (!meta.sha256 || meta.deleted === "true") return null;
         const blobData = await abortable(
           commandSpan(
             "GET",
@@ -1434,7 +1492,18 @@ export function createSyncService(
           ),
           signal,
         );
-        return blobData ? new Uint8Array(blobData) : null;
+        // A live entry without its blob, or with another write's bytes, is a
+        // broken or moving remote, not a missing file.
+        if (!blobData) {
+          throw new Error(`fetchContent ${relPath}: the entry has no blob`);
+        }
+        const bytes = new Uint8Array(blobData);
+        if (await sha256Hex(bytes) !== meta.sha256) {
+          throw new Error(
+            `fetchContent ${relPath}: the blob does not match its entry`,
+          );
+        }
+        return bytes;
       });
     },
 
@@ -1468,7 +1537,11 @@ export function createSyncService(
           let toDelete: string[] = [];
 
           if (snapshot.bulkInvalidated) {
-            const diff = await collectFullWalkDiff(signal);
+            const diff = await collectFullWalkDiff(
+              snapshot.lastPulledSeq,
+              snapshot.lazyPullActive,
+              signal,
+            );
             toPush = diff.toPush;
             toDelete = diff.toDelete;
           } else if (snapshot.dirtyPaths.length > 0) {
