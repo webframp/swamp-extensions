@@ -343,3 +343,46 @@ Deno.test({
     assertEquals(typeof svc.commitPush, "function");
   },
 });
+
+Deno.test("sidecar: clearPaths drops exact keys and keeps bulk, parent and child marks", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const sidecar = new Sidecar(tempDir);
+    await sidecar.recordDirty("data/t/m/d");
+    await sidecar.recordDirty("data/t/m/d/1/raw");
+    await sidecar.recordDirty("data/t/m/e/1/raw");
+    await sidecar.clearPaths(["data/t/m/d/1/raw", "data/t/m", "data/t/m/e/1"]);
+    let state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/t/m/d", "data/t/m/e/1/raw"]);
+    // A fresh sidecar is bulk-invalidated, and clearPaths leaves that set.
+    assertEquals(state.bulkInvalidated, true);
+
+    await sidecar.clearPaths(["data/t/m/d", "data/t/m/e/1/raw"]);
+    state = await sidecar.read();
+    assertEquals(state.dirtyPaths, []);
+    assertEquals(state.bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("clearDirty drops exact marks from the sidecar without touching the database", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    // Any query would throw on this empty object.
+    // deno-lint-ignore no-explicit-any
+    const fakeSql = {} as any;
+    const svc = createSyncService(fakeSql, "s.files", tempDir);
+    await svc.markDirty({ relPath: "data/t/m/d" });
+    await svc.markDirty({ relPath: "data/t/m/d/1/raw" });
+    const cleared = svc.clearDirty!(["data/t/m/d/1/raw"]);
+    const remarked = svc.markDirty({ relPath: "data/t/m/d/1/raw" });
+    await Promise.all([cleared, remarked]);
+    await svc.clearDirty!(["data/t/m/d"]);
+    const state = await new Sidecar(tempDir).read();
+    assertEquals(state.dirtyPaths, ["data/t/m/d/1/raw"]);
+    assertEquals(state.bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});

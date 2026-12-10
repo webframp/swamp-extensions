@@ -704,3 +704,135 @@ Deno.test({
     }
   },
 });
+
+// clearDirty (swamp-club#4091, #590): swamp calls it after undoing a refused
+// push's writes, so the next push must not send them over the peer's version.
+type SyncService = ReturnType<typeof createSyncService>;
+const CLEAR_NAME_DIR = "data/test-model/m1/result";
+const CLEAR_VERSION_RAW = `${CLEAR_NAME_DIR}/1/raw`;
+
+async function writeRel(cache: string, rel: string, text: string) {
+  const path = `${cache}/${rel}`;
+  await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+  await Deno.writeTextFile(path, text);
+}
+
+async function withCaches(
+  fn: (caches: [string, string, string]) => Promise<void>,
+): Promise<void> {
+  const caches: [string, string, string] = [
+    await Deno.makeTempDir(),
+    await Deno.makeTempDir(),
+    await Deno.makeTempDir(),
+  ];
+  try {
+    await fn(caches);
+  } finally {
+    for (const c of caches) await Deno.remove(c, { recursive: true });
+  }
+}
+
+async function assertClearDirtyKeepsPeerVersion(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    const second = mk(cacheB);
+    // A fresh sidecar is bulk-invalidated; push once so marks are exact.
+    await first.pushChanged();
+    // The lock holder's version, which first then pulls.
+    await writeRel(cacheB, CLEAR_VERSION_RAW, "peer");
+    await second.markDirty({ relPath: CLEAR_VERSION_RAW });
+    assertEquals(await second.pushChanged(), 1);
+    await first.pullChanged();
+    // The refused push's marks. Undoing its writes removed the version from
+    // the cache, so pushing these marks would delete the peer's version.
+    await first.markDirty({ relPath: CLEAR_NAME_DIR });
+    await first.markDirty({ relPath: CLEAR_VERSION_RAW });
+    await Deno.remove(`${cacheA}/${CLEAR_NAME_DIR}`, { recursive: true });
+
+    await first.clearDirty!([CLEAR_NAME_DIR, CLEAR_VERSION_RAW]);
+    assertEquals(await first.pushChanged(), 0);
+
+    await mk(cacheC).pullChanged();
+    assertEquals(
+      await Deno.readTextFile(`${cacheC}/${CLEAR_VERSION_RAW}`),
+      "peer",
+    );
+  });
+}
+
+async function assertClearDirtyKeepsOtherMarks(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, , cacheC]) => {
+    const first = mk(cacheA);
+    await first.pushChanged();
+    const a = "data/test-model/m1/a/1/raw";
+    const b = "data/test-model/m2/b/1/raw";
+    await writeRel(cacheA, a, "a");
+    await writeRel(cacheA, b, "b");
+    await first.markDirty({ relPath: a });
+    await first.markDirty({ relPath: b });
+    // A parent, a child and an unmarked key are not exact matches for b, and
+    // a mark made after the call survives it.
+    const cleared = first.clearDirty!([
+      a,
+      "data/test-model/m2/b",
+      `${b}/child`,
+      "data/unmarked",
+    ]);
+    const remarked = first.markDirty({ relPath: a });
+    await Promise.all([cleared, remarked]);
+    assertEquals(await first.pushChanged(), 2);
+
+    await mk(cacheC).pullChanged();
+    assertEquals(await Deno.readTextFile(`${cacheC}/${a}`), "a");
+    assertEquals(await Deno.readTextFile(`${cacheC}/${b}`), "b");
+  });
+}
+
+async function withSchema(
+  fn: (sql: postgres.Sql, filesTable: string) => Promise<void>,
+): Promise<void> {
+  skipUnlessIntegration();
+  const schema = testSchema();
+  const sql = postgres(TEST_URL!, { ssl: "require" });
+  try {
+    await setupSchema(sql, schema);
+    await fn(sql, `${schema}.files`);
+  } finally {
+    await teardownSchema(sql, schema);
+    await sql.end();
+  }
+}
+
+Deno.test({
+  name:
+    "integration: clearDirty drops a refused push's marks, so the next push keeps the peer's version",
+  ignore: !TEST_URL,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    await withSchema(async (sql, filesTable) => {
+      await assertClearDirtyKeepsPeerVersion((p) =>
+        createSyncService(sql, filesTable, p)
+      );
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "integration: clearDirty keeps marks it was not given and a mark made after the call",
+  ignore: !TEST_URL,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    await withSchema(async (sql, filesTable) => {
+      await assertClearDirtyKeepsOtherMarks((p) =>
+        createSyncService(sql, filesTable, p)
+      );
+    });
+  },
+});

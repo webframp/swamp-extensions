@@ -1,26 +1,18 @@
-## 2026.11.29.1
+## 2026.12.10.1
 
-**Changed:** Bump @aws-sdk/* 3.1173.0 → 3.1179.0 (2 packages)
+**Fixed:** The sync service had no `clearDirty` method, so swamp could not drop
+the dirty marks a refused push left behind. A refused push happens when another
+run holds the lock or a precondition fails. Swamp then undoes that push's local
+writes, but the marks stayed, and a later push could send those paths over the
+version the other run wrote, deleting or overwriting it (swamp-club#4091). Swamp
+also logged a warning that this datastore "cannot clear the dirty marks".
+Reported by @NeilHanlon in #590.
 
-## 2026.11.20.1
+**Added:** `clearDirty(relPaths)` on the sync service. It drops only the marks
+whose paths match the given ones exactly. Marks on parent or child paths, a bulk
+(full-walk) mark, and an overflowed mark set are kept, and a mark recorded after
+the call is never dropped. It changes local sync state only and sends nothing
+to DynamoDB.
 
-**Changed:** Bump @aws-sdk/* 3.1164.0 → 3.1173.0 (2 packages)
-
-## 2026.11.10.1
-
-**Changed:** Bump @aws-sdk/* 3.1139.0 → 3.1164.0 (2 packages)
-
-**Changed:** Bump @opentelemetry/api 1.9.1 → 1.10.0
-
-## 2026.11.03.1
-
-**Changed:** Bump zod 4.6.5 → 4.6.7
-
-## 2026.10.21.1
-
-**Changed:** The README no longer lists environment variables as a credential
-source. It recommends an SSO named profile (`aws sso login --profile <name>`
-with `AWS_PROFILE`) or an attached IAM role, and warns against static access
-keys.
-
-**Upgrade note:** Documentation only; no behavioral or schema changes.
+**Upgrade note:** No configuration change. Pull this version, and swamp's
+refused-push cleanup uses the new method automatically.

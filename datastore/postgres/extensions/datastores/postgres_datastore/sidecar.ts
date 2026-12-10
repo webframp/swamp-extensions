@@ -131,6 +131,19 @@ export class Sidecar {
     });
   }
 
+  /**
+   * Drops the marks whose keys equal `relPaths` exactly, for changes swamp
+   * undid after a refused push. A parent's or child's mark, a bulk mark and
+   * an overflowed path set are kept. Queued behind earlier mutations, so a
+   * mark recorded after the call survives.
+   */
+  clearPaths(relPaths: readonly string[]): Promise<SidecarState> {
+    return this.update((state) => {
+      const cleared = new Set(relPaths);
+      state.dirtyPaths = state.dirtyPaths.filter((p) => !cleared.has(p));
+    });
+  }
+
   clearPushed(pushed: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;

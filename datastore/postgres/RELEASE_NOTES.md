@@ -1,22 +1,18 @@
-## 2026.11.10.1
+## 2026.12.10.1
 
-**Changed:** Bump @opentelemetry/api 1.9.1 → 1.10.0
+**Fixed:** The sync service had no `clearDirty` method, so swamp could not drop
+the dirty marks a refused push left behind. A refused push happens when another
+run holds the lock or a precondition fails. Swamp then undoes that push's local
+writes, but the marks stayed, and a later push could send those paths over the
+version the other run wrote, deleting or overwriting it (swamp-club#4091). Swamp
+also logged a warning that this datastore "cannot clear the dirty marks".
+Reported by @NeilHanlon in #590.
 
-## 2026.11.03.1
+**Added:** `clearDirty(relPaths)` on the sync service. It drops only the marks
+whose paths match the given ones exactly. Marks on parent or child paths, a bulk
+(full-walk) mark, and an overflowed mark set are kept, and a mark recorded after
+the call is never dropped. It changes local sync state only and sends nothing
+to Postgres.
 
-**Changed:** Bump zod 4.6.5 → 4.6.7
-
-## 2026.10.21.1
-
-**Fixed:** The README and the datastore's JSDoc example put a connection string
-with an embedded password into `.swamp.yaml` and `SWAMP_DATASTORE`. They now
-store it with `swamp vault put postgres CONNECTION_STRING` and reference it with
-`"${{ vault.get(postgres, CONNECTION_STRING) }}"`.
-
-**Changed:** The `connectionString` config field is marked sensitive and its
-description says to supply it with a `vault.get` expression. The integration
-test example notes that its URL must point at a throwaway local database.
-
-**Upgrade note:** No behavioral or schema changes. If your `.swamp.yaml` holds a
-literal connection string, move it into a vault and replace it with a
-`vault.get` expression.
+**Upgrade note:** No configuration change. Pull this version, and swamp's
+refused-push cleanup uses the new method automatically.

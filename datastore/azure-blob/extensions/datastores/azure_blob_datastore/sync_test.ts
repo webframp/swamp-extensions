@@ -1,6 +1,7 @@
 import { assertEquals, assertExists } from "jsr:@std/assert@1.0.19";
 import { BlobClient } from "./rest_client.ts";
 import { createSyncService, encodeBlobName } from "./sync.ts";
+import { Sidecar } from "./sidecar.ts";
 import {
   createMockAzureServer,
   type MockAzureServer,
@@ -434,5 +435,126 @@ Deno.test("unscoped pull handles a datastore larger than the spread-argument lim
     const changes = await svc.pullChanged();
     // Every entry is a tombstone for a file that was never cached locally.
     assertEquals(changes, 0);
+  });
+});
+
+// clearDirty (swamp-club#4091, #590): swamp calls it after undoing a refused
+// push's writes, so the next push must not send them over the peer's version.
+type SyncService = ReturnType<typeof createSyncService>;
+const CLEAR_NAME_DIR = "data/test-model/m1/result";
+const CLEAR_VERSION_RAW = `${CLEAR_NAME_DIR}/1/raw`;
+
+async function writeRel(cache: string, rel: string, text: string) {
+  const path = `${cache}/${rel}`;
+  await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+  await Deno.writeTextFile(path, text);
+}
+
+async function withCaches(
+  fn: (caches: [string, string, string]) => Promise<void>,
+): Promise<void> {
+  const caches: [string, string, string] = [
+    await Deno.makeTempDir(),
+    await Deno.makeTempDir(),
+    await Deno.makeTempDir(),
+  ];
+  try {
+    await fn(caches);
+  } finally {
+    for (const c of caches) await Deno.remove(c, { recursive: true });
+  }
+}
+
+async function assertClearDirtyKeepsPeerVersion(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, cacheB, cacheC]) => {
+    const first = mk(cacheA);
+    const second = mk(cacheB);
+    // A fresh sidecar is bulk-invalidated; push once so marks are exact.
+    await first.pushChanged();
+    // The lock holder's version, which first then pulls.
+    await writeRel(cacheB, CLEAR_VERSION_RAW, "peer");
+    await second.markDirty({ relPath: CLEAR_VERSION_RAW });
+    assertEquals(await second.pushChanged(), 1);
+    await first.pullChanged();
+    // The refused push's marks. Undoing its writes removed the version from
+    // the cache, so pushing these marks would delete the peer's version.
+    await first.markDirty({ relPath: CLEAR_NAME_DIR });
+    await first.markDirty({ relPath: CLEAR_VERSION_RAW });
+    await Deno.remove(`${cacheA}/${CLEAR_NAME_DIR}`, { recursive: true });
+
+    await first.clearDirty!([CLEAR_NAME_DIR, CLEAR_VERSION_RAW]);
+    assertEquals(await first.pushChanged(), 0);
+
+    await mk(cacheC).pullChanged();
+    assertEquals(
+      await Deno.readTextFile(`${cacheC}/${CLEAR_VERSION_RAW}`),
+      "peer",
+    );
+  });
+}
+
+async function assertClearDirtyKeepsOtherMarks(
+  mk: (cachePath: string) => SyncService,
+): Promise<void> {
+  await withCaches(async ([cacheA, , cacheC]) => {
+    const first = mk(cacheA);
+    await first.pushChanged();
+    const a = "data/test-model/m1/a/1/raw";
+    const b = "data/test-model/m2/b/1/raw";
+    await writeRel(cacheA, a, "a");
+    await writeRel(cacheA, b, "b");
+    await first.markDirty({ relPath: a });
+    await first.markDirty({ relPath: b });
+    // A parent, a child and an unmarked key are not exact matches for b, and
+    // a mark made after the call survives it.
+    const cleared = first.clearDirty!([
+      a,
+      "data/test-model/m2/b",
+      `${b}/child`,
+      "data/unmarked",
+    ]);
+    const remarked = first.markDirty({ relPath: a });
+    await Promise.all([cleared, remarked]);
+    assertEquals(await first.pushChanged(), 2);
+
+    await mk(cacheC).pullChanged();
+    assertEquals(await Deno.readTextFile(`${cacheC}/${a}`), "a");
+    assertEquals(await Deno.readTextFile(`${cacheC}/${b}`), "b");
+  });
+}
+
+Deno.test("sidecar: clearPaths drops exact keys and keeps bulk, parent and child marks", async () => {
+  const tempDir = await Deno.makeTempDir();
+  try {
+    const sidecar = new Sidecar(tempDir);
+    await sidecar.recordDirty("data/t/m/d");
+    await sidecar.recordDirty("data/t/m/d/1/raw");
+    await sidecar.recordDirty("data/t/m/e/1/raw");
+    await sidecar.clearPaths(["data/t/m/d/1/raw", "data/t/m", "data/t/m/e/1"]);
+    let state = await sidecar.read();
+    assertEquals(state.dirtyPaths, ["data/t/m/d", "data/t/m/e/1/raw"]);
+    // A fresh sidecar is bulk-invalidated, and clearPaths leaves that set.
+    assertEquals(state.bulkInvalidated, true);
+
+    await sidecar.clearPaths(["data/t/m/d", "data/t/m/e/1/raw"]);
+    state = await sidecar.read();
+    assertEquals(state.dirtyPaths, []);
+    assertEquals(state.bulkInvalidated, true);
+  } finally {
+    await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+Deno.test("clearDirty drops a refused push's marks, so the next push keeps the peer's version", async () => {
+  await withHarness(async ({ client }) => {
+    await assertClearDirtyKeepsPeerVersion((p) => sync(client, p));
+  });
+});
+
+Deno.test("clearDirty keeps marks it was not given and a mark made after the call", async () => {
+  await withHarness(async ({ client }) => {
+    await assertClearDirtyKeepsOtherMarks((p) => sync(client, p));
   });
 });

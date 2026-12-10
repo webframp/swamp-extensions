@@ -35,6 +35,7 @@ export interface DatastoreSyncService {
   pullChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
+  clearDirty?(relPaths: readonly string[]): Promise<void>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -849,6 +850,10 @@ export function createSyncService(
 
     markDirty(options?: DatastoreSyncOptions): Promise<void> {
       return sidecar.recordDirty(options?.relPath).then(() => undefined);
+    },
+
+    clearDirty(relPaths: readonly string[]): Promise<void> {
+      return sidecar.clearPaths(relPaths).then(() => undefined);
     },
 
     async pullChanged(options?: DatastoreSyncOptions): Promise<number> {
