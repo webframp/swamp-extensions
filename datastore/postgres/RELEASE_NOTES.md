@@ -6,7 +6,9 @@ a bulk mark, an overflowed mark set, or on a fresh cache. It never read those
 two directories locally, so it took their files for local deletes. With managed
 config this removed definitions from the datastore. Both directories are now
 walked, and a full walk no longer deletes anything outside the directories it
-read, such as a namespace's files.
+read, such as a namespace's files. The same walk never uploaded those
+directories either, so managed-config edits, which swamp pushes with a bulk
+mark, did not reach the datastore. They now do.
 
 **Fixed:** After a refused push, a later push could delete or overwrite the
 version another run wrote (swamp-club#4091). A push is refused when another run
@@ -25,8 +27,8 @@ longer lose each other's marks.
 
 **Added:** `clearDirty(relPaths)` on the sync service. It drops only the marks
 whose paths match the given ones exactly. Marks on parent or child paths, a bulk
-mark and an overflowed mark set are kept, and a mark recorded after the call is
-never dropped. It changes local sync state only.
+mark and an overflowed mark set are kept, and a mark this process records after
+the call is never dropped. It changes local sync state only.
 
 **Added:** `fetchContent(relPath)` on the sync service. It returns a file's
 bytes as Postgres holds them, or `null` when the file is missing or deleted, and
@@ -36,10 +38,13 @@ caller's abort signal, and emits a `postgres-datastore fetchContent` span.
 
 **Changed:** With `fetchContent` available, swamp also uses it for this
 datastore to compare local copies and run records with the remote, to check that
-the remote is reachable before comparing, and to confirm that versions a
-timed-out push sent were published.
+the remote is reachable before comparing, to confirm that versions a timed-out
+push sent were published, to refresh token records under `swamp serve`, and to
+check for v2 data when setting up v3.
 
 **Upgrade note:** No configuration change. The local sync-state file gains
 optional mark counters; a file written by an earlier version still loads. The
-next full walk pushes any local files under `config/` or `auto-definitions/`
-that the remote lacks.
+next full walk uploads every local file under `config/` or `auto-definitions/`
+whose content differs from the remote's copy, including files the remote lacks
+or has deleted. Pull first if this cache's copies may be older than the
+datastore's.
