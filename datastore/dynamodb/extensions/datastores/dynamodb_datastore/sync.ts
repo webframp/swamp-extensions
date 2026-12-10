@@ -56,6 +56,11 @@ export interface DatastoreSyncService {
   pullChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
+  clearDirty?(relPaths: readonly string[]): Promise<void>;
+  fetchContent?(
+    relPath: string,
+    options?: DatastoreSyncOptions,
+  ): Promise<Uint8Array | null>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -87,6 +92,7 @@ interface InternalPushManifest {
   snapshot: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;
+    markSeq: number;
     lastPulledAt: string | null;
     lazyPullActive: boolean;
   };
@@ -101,8 +107,10 @@ export interface TwoPhaseSyncService extends DatastoreSyncService {
 }
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -117,8 +125,33 @@ const DATASTORE_SUBDIRS = [
   "files",
 ] as const;
 
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
+
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
+}
+
+/**
+ * Rejects a relPath fetchContent must not read: empty, absolute, or with a
+ * `..` segment. Core passes cache-relative, forward-slash paths.
+ */
+function assertFetchablePath(relPath: string): void {
+  if (
+    relPath === "" || relPath.startsWith("/") || relPath.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relPath) || isTraversal(relPath)
+  ) {
+    throw new Error(
+      `fetchContent: ${JSON.stringify(relPath)} is not a cache-relative path`,
+    );
+  }
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -453,6 +486,7 @@ export function createSyncService(
     expectedChunkCount: number,
     expectedHash: string,
     chunkVersion: number,
+    consistent?: { signal?: AbortSignal },
   ): Promise<Uint8Array> {
     const { pk, skPrefix } = fileChunkPrefix(relPath, chunkVersion);
     const items: Array<{ sk: string; content: Uint8Array }> = [];
@@ -465,8 +499,13 @@ export function createSyncService(
             KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues: { ":pk": pk, ":prefix": skPrefix },
             ExclusiveStartKey: exclusiveStartKey,
+            ...(consistent ? { ConsistentRead: true } : {}),
           }),
-        ), { opLabel: `fetchChunks relPath=${relPath}` });
+          consistent ? { abortSignal: consistent.signal } : undefined,
+        ), {
+        opLabel: `fetchChunks relPath=${relPath}`,
+        signal: consistent?.signal,
+      });
       for (const item of result.Items ?? []) {
         items.push({
           sk: item.sk as string,
@@ -828,6 +867,7 @@ export function createSyncService(
       const watermark = new Date(lastPulledAt);
       for (const [relPath, meta] of remotePaths) {
         if (localPathSet.has(relPath) || meta.deletedAt !== null) continue;
+        if (relPaths === null && !isWalkedPath(relPath)) continue;
         if (meta.updatedAt > watermark) continue;
         toTombstone.push(relPath);
       }
@@ -876,6 +916,10 @@ export function createSyncService(
       return sidecar.recordDirty(options?.relPath).then(() => undefined);
     },
 
+    clearDirty(relPaths: readonly string[]): Promise<void> {
+      return sidecar.clearPaths(relPaths).then(() => undefined);
+    },
+
     async pullChanged(options?: DatastoreSyncOptions): Promise<number> {
       const models = options?.context?.models;
       const scoped = models !== undefined && models.length > 0;
@@ -910,6 +954,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -917,6 +962,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };
@@ -985,6 +1031,43 @@ export function createSyncService(
       });
     },
 
+    async fetchContent(
+      relPath: string,
+      options?: DatastoreSyncOptions,
+    ): Promise<Uint8Array | null> {
+      assertFetchablePath(relPath);
+      return await withSpan("dynamodb-datastore fetchContent", {
+        [Attr.DATASTORE_FILE]: relPath,
+      }, async (span) => {
+        const signal = options?.signal;
+        // No ensureInfrastructure: a read must not create the table, and a
+        // missing one rejects rather than reading as a missing file.
+        // Strongly consistent reads, so a version another run just pushed is
+        // what comes back rather than an older replica's copy.
+        const { pk, sk } = fileMetaKey(relPath);
+        const result = await retryable(() =>
+          doc.send(
+            new GetCommand({
+              TableName: tableName,
+              Key: { pk, sk },
+              ConsistentRead: true,
+            }),
+            { abortSignal: signal },
+          ), { opLabel: `fetchContent relPath=${relPath}`, signal });
+        const item = result.Item;
+        if (!item || (item.deletedAt ?? null) !== null) return null;
+        const chunkCount = item.chunkCount ?? 0;
+        span.setAttribute(Attr.DATASTORE_CHUNKS, chunkCount);
+        return await fetchChunks(
+          relPath,
+          chunkCount,
+          item.hash,
+          item.chunkVersion ?? 0,
+          { signal },
+        );
+      });
+    },
+
     async preparePush(options?: DatastoreSyncOptions): Promise<PushManifest> {
       return await withSpan(
         "dynamodb-datastore preparePush",
@@ -996,6 +1079,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -1003,6 +1087,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };

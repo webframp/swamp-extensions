@@ -109,7 +109,7 @@ Three layers are instrumented:
   deliberately not given their own span — a lock held for minutes would
   otherwise bury the trace in periodic noise.
 - **Sync** — `postgres-datastore pullChanged` / `pushChanged` / `hydrateFile` /
-  `preparePush` / `commitPush`, with `datastore.files_pulled`,
+  `fetchContent` / `preparePush` / `commitPush`, with `datastore.files_pulled`,
   `datastore.files_pushed`, `datastore.files_deleted`, and
   `datastore.fast_path_hit`.
 

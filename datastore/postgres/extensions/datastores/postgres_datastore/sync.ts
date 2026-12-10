@@ -35,6 +35,11 @@ export interface DatastoreSyncService {
   pullChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
+  clearDirty?(relPaths: readonly string[]): Promise<void>;
+  fetchContent?(
+    relPath: string,
+    options?: DatastoreSyncOptions,
+  ): Promise<Uint8Array | null>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -51,6 +56,7 @@ interface InternalPushManifest {
   snapshot: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;
+    markSeq: number;
     lastPulledAt: string | null;
     lazyPullActive: boolean;
   };
@@ -76,8 +82,10 @@ interface PushCounts {
 }
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -92,8 +100,56 @@ const DATASTORE_SUBDIRS = [
   "files",
 ] as const;
 
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
+
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
+}
+
+/**
+ * Rejects a relPath fetchContent must not read: empty, absolute, or with a
+ * `..` segment. Core passes cache-relative, forward-slash paths.
+ */
+function assertFetchablePath(relPath: string): void {
+  if (
+    relPath === "" || relPath.startsWith("/") || relPath.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relPath) || isTraversal(relPath)
+  ) {
+    throw new Error(
+      `fetchContent: ${JSON.stringify(relPath)} is not a cache-relative path`,
+    );
+  }
+}
+
+/**
+ * Rejects with `signal`'s reason once it aborts, without waiting for `op`;
+ * `onAbort` lets the caller cancel the work `op` stands for.
+ */
+function abortable<T>(
+  op: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
+  if (!signal) return op;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort?.();
+      reject(signal.reason);
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    op.then(resolve, reject).finally(() =>
+      signal.removeEventListener("abort", abort)
+    );
+  });
 }
 
 function modelPrefixes(
@@ -617,7 +673,7 @@ export function createSyncService(
       );
       for (const r of tombstoneRows) {
         const path = r.path as string;
-        if (!localPathSet.has(path)) {
+        if (!localPathSet.has(path) && isWalkedPath(path)) {
           remoteOnlyPaths.set(path, {
             hash: r.hash as string,
             deletedAt: r.deleted_at,
@@ -851,6 +907,10 @@ export function createSyncService(
       return sidecar.recordDirty(options?.relPath).then(() => undefined);
     },
 
+    clearDirty(relPaths: readonly string[]): Promise<void> {
+      return sidecar.clearPaths(relPaths).then(() => undefined);
+    },
+
     async pullChanged(options?: DatastoreSyncOptions): Promise<number> {
       const prefixes = modelPrefixes(options?.context?.models);
       const scoped = prefixes.length > 0;
@@ -888,6 +948,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -895,6 +956,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };
@@ -1080,6 +1142,39 @@ export function createSyncService(
       });
     },
 
+    async fetchContent(
+      relPath: string,
+      options?: DatastoreSyncOptions,
+    ): Promise<Uint8Array | null> {
+      assertFetchablePath(relPath);
+      return await withSpan("postgres-datastore fetchContent", {
+        [Attr.DATASTORE_FILE]: relPath,
+      }, async () => {
+        const signal = options?.signal;
+        signal?.throwIfAborted();
+        // No ready(): a read must not run DDL, and a missing table rejects
+        // rather than reading as a missing file.
+        const rows: postgres.Row[] = await sqlSpan(
+          "fetchOneFile",
+          "SELECT",
+          filesTable,
+          async (querySpan) => {
+            const result: postgres.Row[] = await retryable(() => {
+              const query = sql.unsafe(
+                `SELECT content FROM ${filesTable} WHERE path = $1 AND deleted_at IS NULL`,
+                [relPath],
+              );
+              return abortable(query, signal, () => query.cancel());
+            }, { signal });
+            querySpan.setAttribute(Attr.DB_RETURNED_ROWS, result.length);
+            return result;
+          },
+        );
+        if (rows.length === 0) return null;
+        return new Uint8Array(rows[0].content as Uint8Array);
+      });
+    },
+
     async preparePush(options?: DatastoreSyncOptions): Promise<PushManifest> {
       return await withSpan(
         "postgres-datastore preparePush",
@@ -1092,6 +1187,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -1099,6 +1195,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };

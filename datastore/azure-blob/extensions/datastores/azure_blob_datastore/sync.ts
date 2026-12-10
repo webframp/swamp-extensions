@@ -34,6 +34,11 @@ export interface DatastoreSyncService {
   pullChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
+  clearDirty?(relPaths: readonly string[]): Promise<void>;
+  fetchContent?(
+    relPath: string,
+    options?: DatastoreSyncOptions,
+  ): Promise<Uint8Array | null>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -65,6 +70,7 @@ interface InternalPushManifest {
   snapshot: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;
+    markSeq: number;
     lastPulledAt: string | null;
     lazyPullActive: boolean;
   };
@@ -79,8 +85,10 @@ export interface TwoPhaseSyncService extends DatastoreSyncService {
 }
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -95,8 +103,33 @@ const DATASTORE_SUBDIRS = [
   "files",
 ] as const;
 
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
+
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
+}
+
+/**
+ * Rejects a relPath fetchContent must not read: empty, absolute, or with a
+ * `..` segment. Core passes cache-relative, forward-slash paths.
+ */
+function assertFetchablePath(relPath: string): void {
+  if (
+    relPath === "" || relPath.startsWith("/") || relPath.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relPath) || isTraversal(relPath)
+  ) {
+    throw new Error(
+      `fetchContent: ${JSON.stringify(relPath)} is not a cache-relative path`,
+    );
+  }
 }
 
 function modelPrefixes(
@@ -296,10 +329,15 @@ export function createSyncService(
 
   async function getShard(
     shard: string,
+    signal?: AbortSignal,
   ): Promise<{ map: ShardMap; etag: string | null }> {
     const resp = await retryableRequest(() =>
-      client.request({ op: "getShard", method: "GET", path: shardPath(shard) })
-    );
+      client.request({
+        op: "getShard",
+        method: "GET",
+        path: shardPath(shard),
+        signal,
+      }), { signal });
     if (resp.status === 404) return { map: {}, etag: null };
     if (resp.status !== 200) {
       throw new Error(
@@ -459,10 +497,17 @@ export function createSyncService(
     );
   }
 
-  async function fetchContent(relPath: string): Promise<Uint8Array> {
+  async function fetchBlob(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
     const resp = await retryableRequest(() =>
-      client.request({ op: "getBlob", method: "GET", path: blobPath(relPath) })
-    );
+      client.request({
+        op: "getBlob",
+        method: "GET",
+        path: blobPath(relPath),
+        signal,
+      }), { signal });
     if (resp.status !== 200) {
       throw new Error(
         `Get blob ${relPath} failed (${resp.status}): ${
@@ -648,7 +693,7 @@ export function createSyncService(
     if (!metadataOnly) {
       for (const relPath of needContent) {
         signal?.throwIfAborted();
-        const bytes = await fetchContent(relPath);
+        const bytes = await fetchBlob(relPath);
         await writeFileAtomic(`${cachePath}/${relPath}`, bytes);
         changes++;
         pulled++;
@@ -729,6 +774,7 @@ export function createSyncService(
       const watermark = new Date(lastPulledAt);
       for (const [relPath, meta] of remotePathsResolved) {
         if (localPathSet.has(relPath) || meta.deletedAt !== null) continue;
+        if (relPaths === null && !isWalkedPath(relPath)) continue;
         if (new Date(meta.updatedAt) > watermark) continue;
         toTombstone.push(relPath);
       }
@@ -842,6 +888,10 @@ export function createSyncService(
       return sidecar.recordDirty(options?.relPath).then(() => undefined);
     },
 
+    clearDirty(relPaths: readonly string[]): Promise<void> {
+      return sidecar.clearPaths(relPaths).then(() => undefined);
+    },
+
     async pullChanged(options?: DatastoreSyncOptions): Promise<number> {
       const prefixes = modelPrefixes(options?.context?.models);
       const scoped = prefixes.length > 0;
@@ -875,6 +925,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -882,6 +933,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };
@@ -936,10 +988,36 @@ export function createSyncService(
           span.setAttribute(Attr.DATASTORE_HYDRATED, false);
           return false;
         }
-        const bytes = await fetchContent(relPath);
+        const bytes = await fetchBlob(relPath);
         await writeFileAtomic(`${cachePath}/${relPath}`, bytes);
         span.setAttribute(Attr.DATASTORE_HYDRATED, true);
         return true;
+      });
+    },
+
+    async fetchContent(
+      relPath: string,
+      options?: DatastoreSyncOptions,
+    ): Promise<Uint8Array | null> {
+      assertFetchablePath(relPath);
+      return await withSpan("azure-blob-datastore fetchContent", {
+        [Attr.DATASTORE_FILE]: relPath,
+      }, async () => {
+        const signal = options?.signal;
+        const { map } = await getShard(await shardKey(relPath), signal);
+        const meta = map[relPath];
+        if (!meta || meta.deletedAt !== null) return null;
+        // An index entry whose blob is gone is a broken remote, not a missing
+        // file, so fetchBlob's non-200 rejection stands.
+        const bytes = await fetchBlob(relPath, signal);
+        // A push writes blobs before it commits the shard, so a blob that does
+        // not match its entry belongs to a push still in flight.
+        if (await sha256Hex(bytes) !== meta.hash) {
+          throw new Error(
+            `fetchContent ${relPath}: the blob does not match its index entry`,
+          );
+        }
+        return bytes;
       });
     },
 
@@ -953,6 +1031,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledAt: string | null;
             lazyPullActive: boolean;
           };
@@ -960,6 +1039,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledAt: state.lastPulledAt,
               lazyPullActive: state.lazyPullActive,
             };

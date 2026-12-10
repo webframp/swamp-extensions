@@ -84,6 +84,11 @@ interface DatastoreSyncService {
   pullChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   pushChanged(options?: DatastoreSyncOptions): Promise<number | void>;
   markDirty(options?: DatastoreSyncOptions): Promise<void>;
+  clearDirty?(relPaths: readonly string[]): Promise<void>;
+  fetchContent?(
+    relPath: string,
+    options?: DatastoreSyncOptions,
+  ): Promise<Uint8Array | null>;
   capabilities?(): SyncCapabilities;
   hydrateFile?(
     relPath: string,
@@ -100,6 +105,7 @@ interface InternalPushManifest {
   snapshot: {
     dirtyPaths: string[];
     bulkInvalidated: boolean;
+    markSeq: number;
     lastPulledSeq: number;
     lazyPullActive: boolean;
   };
@@ -164,8 +170,10 @@ function lockKey(prefix: string, key: string): string {
 // -- Utilities --
 
 const DATASTORE_SUBDIRS = [
+  "auto-definitions",
   "definitions-evaluated",
   "workflows-evaluated",
+  "config",
   "data",
   "outputs",
   "workflow-runs",
@@ -180,8 +188,56 @@ const DATASTORE_SUBDIRS = [
   "files",
 ] as const;
 
+/**
+ * Whether a full walk reads `relPath`'s top-level directory. A full walk
+ * must not tombstone a remote path it never looked for locally.
+ */
+function isWalkedPath(relPath: string): boolean {
+  return (DATASTORE_SUBDIRS as readonly string[]).includes(
+    relPath.split("/", 1)[0],
+  );
+}
+
 function isTraversal(p: string): boolean {
   return !p || p.split("/").some((s) => s === "..");
+}
+
+/**
+ * Rejects a relPath fetchContent must not read: empty, absolute, or with a
+ * `..` segment. Core passes cache-relative, forward-slash paths.
+ */
+function assertFetchablePath(relPath: string): void {
+  if (
+    relPath === "" || relPath.startsWith("/") || relPath.startsWith("\\") ||
+    /^[A-Za-z]:/.test(relPath) || isTraversal(relPath)
+  ) {
+    throw new Error(
+      `fetchContent: ${JSON.stringify(relPath)} is not a cache-relative path`,
+    );
+  }
+}
+
+/**
+ * Rejects with `signal`'s reason once it aborts, without waiting for `op`;
+ * `onAbort` lets the caller cancel the work `op` stands for.
+ */
+function abortable<T>(
+  op: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
+  if (!signal) return op;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort?.();
+      reject(signal.reason);
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    op.then(resolve, reject).finally(() =>
+      signal.removeEventListener("abort", abort)
+    );
+  });
 }
 
 /**
@@ -631,6 +687,31 @@ export function createSyncService(
   }
 
   /**
+   * Returns live paths whose score (write-seq) is at most `upToSeq`: the ones
+   * a pull that recorded `upToSeq` saw.
+   */
+  async function pathsUpToSeq(
+    upToSeq: number,
+  ): Promise<{ paths: string[]; truncated: boolean }> {
+    const raw = await commandSpan(
+      "ZRANGEBYSCORE",
+      pathIdx,
+      () =>
+        redis.zrangebyscore(
+          pathIdx,
+          "-inf",
+          String(upToSeq),
+          "LIMIT",
+          0,
+          PATH_LIMIT + 1,
+        ),
+    );
+    const truncated = raw.length > PATH_LIMIT;
+    if (truncated) raw.length = PATH_LIMIT;
+    return { paths: await filterDeleted(raw), truncated };
+  }
+
+  /**
    * Returns paths whose score (write-seq) is strictly greater than `sinceSeq`.
    * Used by pullChanged to fetch only paths that changed since the last pull.
    */
@@ -746,6 +827,8 @@ export function createSyncService(
   }
 
   async function collectFullWalkDiff(
+    lastPulledSeq: number,
+    lazyPullActive: boolean,
     signal?: AbortSignal,
   ): Promise<{
     toPush: Array<{ relPath: string; hash: string; bytes: Uint8Array }>;
@@ -823,11 +906,25 @@ export function createSyncService(
     }
 
     // Files in remote but not local = tombstones
+    // A remote path the cache lacks is a local delete only if this cache's last
+    // full pull saw it: never on a cache that has not pulled or hydrates
+    // lazily, never for a path a peer wrote after that pull, and never outside
+    // the directories this walk read.
     const localPathSet = new Set(localFiles.keys());
     const toDelete: string[] = [];
-    for (const remotePath of remotePaths) {
-      if (!localPathSet.has(remotePath)) {
-        toDelete.push(remotePath);
+    if (lastPulledSeq > 0 && !lazyPullActive) {
+      const { paths: seen, truncated: seenTruncated } = await pathsUpToSeq(
+        lastPulledSeq,
+      );
+      if (seenTruncated) {
+        throw new Error(
+          `Remote path index exceeds ${PATH_LIMIT} entries; full diff is unsafe`,
+        );
+      }
+      for (const remotePath of seen) {
+        if (!localPathSet.has(remotePath) && isWalkedPath(remotePath)) {
+          toDelete.push(remotePath);
+        }
       }
     }
 
@@ -1163,6 +1260,10 @@ export function createSyncService(
       return sidecar.recordDirty(options?.relPath).then(() => undefined);
     },
 
+    clearDirty(relPaths: readonly string[]): Promise<void> {
+      return sidecar.clearPaths(relPaths).then(() => undefined);
+    },
+
     async pullChanged(options?: DatastoreSyncOptions): Promise<number> {
       const scopePrefixes = modelPrefixes(options?.context?.models);
       const scoped = scopePrefixes.length > 0;
@@ -1252,6 +1353,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledSeq: number;
             lazyPullActive: boolean;
           };
@@ -1259,6 +1361,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledSeq: state.lastPulledSeq,
               lazyPullActive: state.lazyPullActive,
             };
@@ -1268,7 +1371,11 @@ export function createSyncService(
           let pushed = 0;
           let deleted = 0;
           if (snapshot.bulkInvalidated) {
-            const diff = await collectFullWalkDiff(signal);
+            const diff = await collectFullWalkDiff(
+              snapshot.lastPulledSeq,
+              snapshot.lazyPullActive,
+              signal,
+            );
             const counts = await applyChanges(
               diff.toPush,
               diff.toDelete,
@@ -1355,6 +1462,51 @@ export function createSyncService(
       });
     },
 
+    async fetchContent(
+      relPath: string,
+      options?: DatastoreSyncOptions,
+    ): Promise<Uint8Array | null> {
+      assertFetchablePath(relPath);
+      return await withSpan("valkey-datastore fetchContent", {
+        [Attr.DATASTORE_FILE]: relPath,
+      }, async () => {
+        const signal = options?.signal;
+        signal?.throwIfAborted();
+        // The metadata hash decides: no entry or a deleted one is a missing
+        // file. A delete drops the blob and marks the entry in one pipeline
+        // that can fail partway, so either half means the file is gone.
+        const meta = await abortable(
+          commandSpan(
+            "HGETALL",
+            metaKey(prefix, relPath),
+            () => redis.hgetall(metaKey(prefix, relPath)),
+          ),
+          signal,
+        );
+        if (!meta.sha256 || meta.deleted === "true") return null;
+        const blobData = await abortable(
+          commandSpan(
+            "GET",
+            blobKey(prefix, relPath),
+            () => redis.getBuffer(blobKey(prefix, relPath)),
+          ),
+          signal,
+        );
+        // A live entry without its blob, or with another write's bytes, is a
+        // broken or moving remote, not a missing file.
+        if (!blobData) {
+          throw new Error(`fetchContent ${relPath}: the entry has no blob`);
+        }
+        const bytes = new Uint8Array(blobData);
+        if (await sha256Hex(bytes) !== meta.sha256) {
+          throw new Error(
+            `fetchContent ${relPath}: the blob does not match its entry`,
+          );
+        }
+        return bytes;
+      });
+    },
+
     async preparePush(options?: DatastoreSyncOptions): Promise<PushManifest> {
       return await withSpan(
         "valkey-datastore preparePush",
@@ -1365,6 +1517,7 @@ export function createSyncService(
           let snapshot!: {
             dirtyPaths: string[];
             bulkInvalidated: boolean;
+            markSeq: number;
             lastPulledSeq: number;
             lazyPullActive: boolean;
           };
@@ -1372,6 +1525,7 @@ export function createSyncService(
             snapshot = {
               dirtyPaths: [...state.dirtyPaths],
               bulkInvalidated: state.bulkInvalidated,
+              markSeq: state.markSeq,
               lastPulledSeq: state.lastPulledSeq,
               lazyPullActive: state.lazyPullActive,
             };
@@ -1383,7 +1537,11 @@ export function createSyncService(
           let toDelete: string[] = [];
 
           if (snapshot.bulkInvalidated) {
-            const diff = await collectFullWalkDiff(signal);
+            const diff = await collectFullWalkDiff(
+              snapshot.lastPulledSeq,
+              snapshot.lazyPullActive,
+              signal,
+            );
             toPush = diff.toPush;
             toDelete = diff.toDelete;
           } else if (snapshot.dirtyPaths.length > 0) {
