@@ -50,9 +50,15 @@ requests still follow redirects to other plain-`http` hosts with the token; use
 **Changed:** A config `address` (or `VAULT_ADDR`) that is not `http://` or
 `https://` is rejected. `vault.internal:8200` used to pass as a URL.
 
-**Changed:** The config `token` field is marked sensitive in the schema. swamp
-does not yet act on this for vault configs (a literal token is still stored as
-given), so leaving `token` unset and using `vault login` remains the advice.
+**Added:** `tokenFile`: a path to a file holding a Vault token, such as a Vault
+Agent sink. It is read on every request, so a rotated token is picked up, and a
+403 re-reads it and retries once.
+
+**Deprecated:** The config `token` field. swamp stores vault configs as plain
+text by design, so a literal token there sits in cleartext in a committed file.
+Setting it now prints a warning on stderr (never the value). It still works and
+will be removed in a later release; use `vault login`, `tokenFile`, or
+Kubernetes authentication.
 
 **Changed:** A config with a top-level `token` and `auth.method` of
 `kubernetes`, `jwt` or `auto` is rejected rather than letting one silently win.

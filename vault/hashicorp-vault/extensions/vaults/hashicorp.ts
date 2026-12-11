@@ -114,12 +114,22 @@ const ConfigSchema = z.object({
     "Vault server address (e.g., https://vault.example.com:8200). Falls back " +
       "to the VAULT_ADDR environment variable when unset.",
   ),
-  token: z.string().optional().meta({ sensitive: true }).describe(
-    "Vault authentication token. Leave this unset and run `vault login`, which " +
-      "stores the token in ~/.vault-token where the provider reads it. A " +
-      "literal token here is saved in plaintext in the vault config file and " +
-      "is not recommended. The VAULT_TOKEN environment variable is also read " +
-      "as a fallback, but it is not recommended.",
+  // Not marked sensitive: swamp stores vault configs as plaintext by design
+  // (they "never hold credentials"), so the marking would protect nothing
+  // and only suggest that it does. The field is deprecated instead.
+  // swamp-quality-ignore credentials-sensitive-field
+  token: z.string().optional().describe(
+    "Deprecated: do not use. A literal Vault token, saved in plaintext in the " +
+      "vault config file, which swamp keeps as plain text by design. Leave it " +
+      "unset and run `vault login`, which stores the token in ~/.vault-token " +
+      "where the provider reads it, or set tokenFile.",
+  ),
+  // A file path, not a secret: the token it names is read per request and
+  // never stored in the config.
+  // swamp-quality-ignore credentials-sensitive-field
+  tokenFile: z.string().min(1).optional().describe(
+    "Path to a file holding a Vault token, such as a Vault Agent sink. Read " +
+      "on every request, so a token the agent rotates is picked up.",
   ),
   mount: z.string().default("secret").describe("Secrets engine mount path"),
   kvVersion: z.enum(["1", "2"]).default("2").describe(
@@ -144,22 +154,31 @@ const ConfigSchema = z.object({
   (config) => !hasTokenConflict(config),
   {
     path: ["token"],
-    message: 'token cannot be combined with auth.method "kubernetes", "jwt" ' +
-      'or "auto"; remove one of them',
+    message: "token and tokenFile cannot be combined with auth.method " +
+      '"kubernetes", "jwt" or "auto"; remove one of them',
     // Run even when another field failed, so this is reported alongside, say,
     // a missing role rather than only after it is fixed. The input may then
     // be malformed, which `hasTokenConflict` tolerates.
     when: () => true,
   },
+).refine(
+  (config) => !(config.token !== undefined && config.tokenFile !== undefined),
+  {
+    path: ["tokenFile"],
+    message: "token and tokenFile cannot both be set; remove token",
+  },
 );
 
-/** True when a config sets a token and a login method. Tolerates bad input. */
+/** True when a config sets a token or tokenFile and a login method. Tolerates bad input. */
 function hasTokenConflict(config: unknown): boolean {
   if (typeof config !== "object" || config === null) return false;
-  const { token, auth } = config as { token?: unknown; auth?: unknown };
-  if (token === undefined || typeof auth !== "object" || auth === null) {
-    return false;
-  }
+  const { token, tokenFile, auth } = config as {
+    token?: unknown;
+    tokenFile?: unknown;
+    auth?: unknown;
+  };
+  if (token === undefined && tokenFile === undefined) return false;
+  if (typeof auth !== "object" || auth === null) return false;
   const method = (auth as { method?: unknown }).method;
   return method === "kubernetes" || method === "jwt" || method === "auto";
 }
@@ -172,10 +191,11 @@ type LoginAuth = Exclude<
 
 /**
  * Resolve the Vault token using the standard credential chain:
- * 1. Explicit config token (highest priority)
+ * 1. Explicit config token (deprecated; highest priority)
  * 2. VAULT_TOKEN environment variable
  * 3. ~/.vault-token file (written by `vault login`)
  *
+ * A config `tokenFile` replaces this chain; see {@link fileAuthenticator}.
  * Throws with an actionable error if no token is found.
  */
 function resolveToken(configToken: string | undefined): string {
@@ -196,9 +216,9 @@ function resolveToken(configToken: string | undefined): string {
 
   throw new Error(
     "No Vault token found. Run 'vault login' to store a token in " +
-      "~/.vault-token, where this provider reads it. The config 'token' " +
-      "field and the VAULT_TOKEN environment variable are also read, but a " +
-      "literal token in either is not recommended.",
+      "~/.vault-token, where this provider reads it, or set tokenFile in " +
+      "the vault config. The VAULT_TOKEN environment variable is also read, " +
+      "but it is not recommended.",
   );
 }
 
@@ -453,6 +473,75 @@ function staticAuthenticator(token: string): Authenticator {
     invalidate: () => {},
     refreshable: false,
   };
+}
+
+/** Largest token file the provider will read. */
+const MAX_TOKEN_FILE_BYTES = 64 * 1024;
+
+/** Reads a token file: a regular file, at most 64 KiB, not empty. */
+function readTokenFile(path: string): string {
+  const fail = (reason: string, cause?: unknown) =>
+    new Error(`Cannot read tokenFile "${path}": ${reason}`, { cause });
+  let token: string;
+  try {
+    // Checked before reading: a FIFO would block, /dev/zero never ends.
+    const info = Deno.statSync(path);
+    if (!info.isFile) throw fail("not a regular file");
+    if (info.size > MAX_TOKEN_FILE_BYTES) {
+      throw fail(`larger than ${MAX_TOKEN_FILE_BYTES} bytes`);
+    }
+    token = Deno.readTextFileSync(path).trim();
+  } catch (cause) {
+    if (cause instanceof Error && cause.message.startsWith("Cannot read")) {
+      throw cause;
+    }
+    throw fail(cause instanceof Error ? cause.message : String(cause), cause);
+  }
+  if (!token) throw fail("the file is empty");
+  return token;
+}
+
+/**
+ * A token read from `tokenFile` on every request, so a Vault Agent sink that
+ * rotates its token is followed. The file is checked when the provider is
+ * created, so a missing one fails as early as a missing token would. A 403
+ * reads the file again and retries once, which covers a rotation between the
+ * read and the request.
+ */
+function fileAuthenticator(path: string): Authenticator {
+  readTokenFile(path);
+  return {
+    getToken: () => Promise.resolve(readTokenFile(path)),
+    invalidate: () => {},
+    refreshable: true,
+  };
+}
+
+/** Vault names already warned about a config token, so each warns once. */
+const deprecatedTokenWarned = new Set<string>();
+
+/** Warns, once per vault, that the config `token` field is deprecated. */
+function warnOnDeprecatedToken(name: string): void {
+  if (deprecatedTokenWarned.has(name)) return;
+  deprecatedTokenWarned.add(name);
+  console.warn(
+    `@webframp/hashicorp-vault: vault "${name}" sets the config token ` +
+      "field, which is deprecated and will be removed. swamp stores vault " +
+      "configs in plain text, so the token sits there in cleartext. Remove " +
+      "it and run `vault login`, set tokenFile, or use Kubernetes auth.",
+  );
+}
+
+/** The token-chain authenticator: tokenFile if set, otherwise resolveToken. */
+function tokenChainAuthenticator(
+  name: string,
+  parsed: ParsedConfig,
+): Authenticator {
+  if (parsed.tokenFile !== undefined) {
+    return fileAuthenticator(parsed.tokenFile);
+  }
+  if (parsed.token !== undefined) warnOnDeprecatedToken(name);
+  return staticAuthenticator(resolveToken(parsed.token));
 }
 
 interface CachedLogin {
@@ -860,10 +949,10 @@ function createAuthenticator(
 ): Authenticator {
   const auth = parsed.auth;
   if (auth === undefined || auth.method === "token") {
-    return staticAuthenticator(resolveToken(parsed.token));
+    return tokenChainAuthenticator(name, parsed);
   }
   if (auth.method === "auto" && !inKubernetesPod(auth.tokenPath)) {
-    return staticAuthenticator(resolveToken(parsed.token));
+    return tokenChainAuthenticator(name, parsed);
   }
 
   const loginAuth: LoginAuth = auth;

@@ -36,6 +36,7 @@ vaults:
       kvVersion: "2" # "1" or "2" (default: "2")
       namespace: "admin" # optional, Vault Enterprise only
       caCertPath: "/etc/vault-ca/ca.pem" # optional, for a private CA
+      # tokenFile: /var/run/vault-agent/token # optional, e.g. a Vault Agent sink
       # No `token` here — see Authentication below.
 ```
 
@@ -60,13 +61,22 @@ helper, and the provider reads it from there. The token never appears in your
 swamp config, in shell history, or in the repository. Run `vault login` again
 when the token expires.
 
-The provider resolves the token in this order: the config `token` field, the
-`VAULT_TOKEN` environment variable, then `~/.vault-token`. Do not put a literal
-token in the config `token` field: the vault config is a plain file that is easy
-to commit, and the token would sit there in cleartext. The field is marked
-sensitive in the config schema, but swamp `20261210.144127.0` still stores vault
-config fields as given and prints them in `swamp vault get`, so the marking does
-not protect a literal token. `VAULT_TOKEN` is read as a fallback, but it is not
+To read the token from a file instead, such as the sink of a Vault Agent running
+beside swamp, set `tokenFile` to its path. The provider reads the file on every
+request, so a token the agent rotates is picked up, and a 403 reads it again and
+retries once. `tokenFile` replaces the chain below; it cannot be combined with
+`token` or with a Kubernetes or JWT login.
+
+Without `tokenFile`, the provider resolves the token in this order: the config
+`token` field, the `VAULT_TOKEN` environment variable, then `~/.vault-token`.
+
+**The config `token` field is deprecated and will be removed.** swamp stores
+vault configs as plain text by design: its documentation says a vault config
+"never holds credentials". The file lives in `vaults/`, which is committed and
+readable by anyone on the machine, and expressions such as `vault.get` are not
+resolved in it, so a token there sits in cleartext. Setting it prints a
+deprecation warning. Use `vault login`, `tokenFile`, or Kubernetes
+authentication instead. `VAULT_TOKEN` is read as a fallback, but it is not
 recommended; it leaks into every child process and is easy to leave set. A
 custom Vault token helper (one configured with `token_helper` in `~/.vault`) is
 not consulted, only the `~/.vault-token` file the default helper writes.
@@ -357,12 +367,21 @@ probe methodology and residual risk inventory.
 ## Troubleshooting
 
 **"No Vault token found."** `resolveToken` in `hashicorp.ts` checks, in order,
-the config `token` field, the `VAULT_TOKEN` environment variable, and
+the deprecated config `token` field, the `VAULT_TOKEN` environment variable, and
 `~/.vault-token` (the file `vault login` writes). If none resolve, the provider
 throws before making any HTTP request and tells you to run `vault login`. This
 is a client-side check, not a Vault server error — it fires even if the server
-is unreachable. With `auth.method` set to `kubernetes` or `jwt` this check never
-runs.
+is unreachable. With `auth.method` set to `kubernetes` or `jwt`, or with
+`tokenFile` set, this check never runs.
+
+**"Cannot read tokenFile ..."** The file named by `tokenFile` is missing,
+unreadable, not a regular file, larger than 64 KiB, or empty. This is checked
+when the provider is created and on every request. For a Vault Agent sink, check
+that the agent is running and has authenticated.
+
+**"vault ... sets the config token field, which is deprecated."** The vault
+config holds a literal token. Remove it with `swamp vault edit`, then run
+`vault login`, set `tokenFile`, or configure Kubernetes authentication.
 
 **"No Vault address found."** Neither `address` in the vault config nor the
 `VAULT_ADDR` environment variable is set. "VAULT_ADDR is not a valid http:// or

@@ -2758,17 +2758,164 @@ Deno.test("plain-http warning: the token chain never warns", async () => {
           auth: { method: "auto", role: "r" },
         });
       });
-      assertEquals(warnings, []);
+      assertEquals(warnings.filter((w) => w.includes("plain http")), []);
       return Promise.resolve();
     },
   );
 });
 
-Deno.test("config schema: the token field is marked sensitive", () => {
+Deno.test("config schema: token is deprecated, not falsely marked sensitive", () => {
+  // swamp stores vault configs as plain text by design, so `sensitive` there
+  // would protect nothing; the description says the field is deprecated.
   const schema = z.toJSONSchema(vault.configSchema, { io: "input" }) as {
-    properties: Record<string, { sensitive?: boolean }>;
+    properties: Record<string, { sensitive?: boolean; description?: string }>;
   };
-  assertEquals(schema.properties.token.sensitive, true);
+  assertEquals(schema.properties.token.sensitive, undefined);
+  assertEquals(
+    schema.properties.token.description?.startsWith("Deprecated"),
+    true,
+  );
+});
+
+// -- tokenFile and the deprecated token field --------------------------------
+
+Deno.test("deprecated token: warns once per vault, never with the value", () => {
+  const name = `dep-${crypto.randomUUID()}`;
+  const config = {
+    address: "https://vault.example.com",
+    token: "TOKEN-VALUE-CANARY",
+  };
+  const warnings = captureWarnings(() => {
+    vault.createProvider(name, config);
+    vault.createProvider(name, config);
+  });
+  assertEquals(warnings.length, 1);
+  assertEquals(warnings[0].includes("deprecated"), true);
+  assertEquals(warnings[0].includes(name), true);
+  assertEquals(warnings[0].includes("TOKEN-VALUE-CANARY"), false);
+});
+
+Deno.test("deprecated token: no warning when token is unset", async () => {
+  await withEnv({ VAULT_TOKEN: "env-token" }, () => {
+    const warnings = captureWarnings(() => {
+      vault.createProvider(`nodep-${crypto.randomUUID()}`, {
+        address: "https://vault.example.com",
+      });
+    });
+    assertEquals(warnings, []);
+    return Promise.resolve();
+  });
+});
+
+Deno.test("tokenFile: schema rejects it alongside token or a login method", () => {
+  const base = { address: "https://vault.example.com", tokenFile: "/x" };
+  const invalid: Record<string, unknown>[] = [
+    { ...base, token: "t" },
+    { ...base, auth: { method: "kubernetes", role: "r" } },
+    { ...base, auth: { method: "jwt", role: "r" } },
+    { ...base, auth: { method: "auto", role: "r" } },
+    { ...base, tokenFile: "" },
+  ];
+  for (const config of invalid) {
+    assertEquals(
+      vault.configSchema.safeParse(config).success,
+      false,
+      JSON.stringify(config),
+    );
+  }
+  assertEquals(vault.configSchema.safeParse(base).success, true);
+  assertEquals(
+    vault.configSchema.safeParse({ ...base, auth: { method: "token" } })
+      .success,
+    true,
+  );
+});
+
+Deno.test({
+  name: "tokenFile: is read on every request and wins over VAULT_TOKEN",
+  sanitizeResources: false,
+  fn: async () => {
+    const s = startLoginServer();
+    const dir = await makeTestDir();
+    try {
+      const tokenFile = `${dir}/agent-sink`;
+      await Deno.writeTextFile(tokenFile, "sink-token-1\n");
+      await withEnv({ VAULT_TOKEN: "env-token" }, async () => {
+        const provider = vault.createProvider("tf", {
+          address: s.url,
+          tokenFile,
+        });
+        await provider.get("k");
+        // The agent rotates the token; the next request uses the new one.
+        await Deno.writeTextFile(tokenFile, "sink-token-2");
+        await provider.get("k");
+      });
+      assertEquals(s.data.map((d) => d.token), [
+        "sink-token-1",
+        "sink-token-2",
+      ]);
+      assertEquals(s.logins.length, 0);
+    } finally {
+      await s.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "tokenFile: a 403 re-reads the file and retries once",
+  sanitizeResources: false,
+  fn: async () => {
+    const dir = await makeTestDir();
+    const tokenFile = `${dir}/agent-sink`;
+    // The first request is refused; the agent has rotated by then.
+    const s = startLoginServer({
+      data: (r) => {
+        if (r.token === "old-token") {
+          Deno.writeTextFileSync(tokenFile, "new-token");
+          return DENIED();
+        }
+        return Response.json({ data: { data: { value: "v" } } });
+      },
+    });
+    try {
+      await Deno.writeTextFile(tokenFile, "old-token");
+      const provider = vault.createProvider("tf403", {
+        address: s.url,
+        tokenFile,
+      });
+      assertEquals(await provider.get("k"), "v");
+      assertEquals(s.data.map((d) => d.token), ["old-token", "new-token"]);
+    } finally {
+      await s.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("tokenFile: a missing, empty or non-regular file fails at createProvider", async () => {
+  const dir = await makeTestDir();
+  try {
+    await Deno.writeTextFile(`${dir}/empty`, "  \n");
+    const cases: [string, string][] = [
+      [`${dir}/missing`, "Cannot read tokenFile"],
+      [`${dir}/empty`, "the file is empty"],
+      [dir, "not a regular file"],
+    ];
+    for (const [tokenFile, message] of cases) {
+      assertThrows(
+        () =>
+          vault.createProvider("tfbad", {
+            address: "https://vault.example.com",
+            tokenFile,
+          }),
+        Error,
+        message,
+      );
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 // -- Redirects --------------------------------------------------------------
