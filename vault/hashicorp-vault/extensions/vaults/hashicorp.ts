@@ -186,12 +186,12 @@ const ConfigSchema = z.object({
   // a dropped `token_file` would silently fall back to another token.
   for (const key of Object.keys(config)) {
     if (KNOWN_CONFIG_KEYS.has(key)) continue;
-    const known = KNOWN_BY_NORMALIZED.get(normalizeKey(key));
-    if (known !== undefined) {
+    const suggestion = suggestConfigKey(key);
+    if (suggestion !== undefined) {
       ctx.addIssue({
         code: "custom",
         path: [key],
-        message: `unknown field "${key}"; did you mean "${known}"?`,
+        message: `unknown field "${key}"; did you mean ${suggestion}?`,
       });
     }
   }
@@ -213,9 +213,57 @@ const KNOWN_CONFIG_KEYS = new Set([
   "caCertPath",
 ]);
 
-const KNOWN_BY_NORMALIZED = new Map(
-  [...KNOWN_CONFIG_KEYS].map((k) => [normalizeKey(k), k]),
-);
+/** Fields that belong inside `auth`, often written at the top level by mistake. */
+const AUTH_ONLY_KEYS = [
+  "method",
+  "role",
+  "tokenPath",
+  "loginTimeoutSeconds",
+];
+
+/** Edit distance, for spotting a transposed or dropped letter. */
+function editDistance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j];
+      row[j] = Math.min(
+        row[j] + 1,
+        row[j - 1] + 1,
+        diagonal + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      diagonal = above;
+    }
+  }
+  return row[b.length];
+}
+
+/**
+ * What an unknown config key probably meant, quoted for the message, or
+ * undefined for a key that looks deliberate. Matches ignore case, `_` and
+ * `-`, then allow two edits on names of five or more letters.
+ */
+function suggestConfigKey(key: string): string | undefined {
+  const normalized = normalizeKey(key);
+  for (const authKey of AUTH_ONLY_KEYS) {
+    if (normalizeKey(authKey) === normalized) {
+      const hint = authKey === "tokenPath" ? ' or "tokenFile"' : "";
+      return `"auth.${authKey}"${hint}`;
+    }
+  }
+  for (const known of KNOWN_CONFIG_KEYS) {
+    const target = normalizeKey(known);
+    if (
+      target === normalized ||
+      (target.length >= 5 && editDistance(target, normalized) <= 2)
+    ) {
+      return `"${known}"`;
+    }
+  }
+  return undefined;
+}
 
 type ParsedConfig = z.infer<typeof ConfigSchema>;
 type LoginAuth = Exclude<
@@ -233,7 +281,11 @@ type LoginAuth = Exclude<
  * Throws with an actionable error if no token is found.
  */
 function resolveToken(configToken: string | undefined): string {
-  if (configToken) return headerSafeToken(configToken, "the config token");
+  // Trimmed like every other source: fetch strips the ends of a header value,
+  // so a YAML block scalar's trailing newline always worked.
+  if (configToken?.trim()) {
+    return headerSafeToken(configToken.trim(), "the config token");
+  }
 
   const envToken = Deno.env.get("VAULT_TOKEN");
   if (envToken) return headerSafeToken(envToken.trim(), "VAULT_TOKEN");

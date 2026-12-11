@@ -391,10 +391,11 @@ hold exactly one token. The message never includes the token.
 `namespace`, contains a character HTTP does not allow, usually a line break. The
 rejected value is not printed, because a header can carry a credential.
 
-**"unknown field "...": did you mean "..."?"** A config field is spelled close
-to a known one, such as `token_file` for `tokenFile`. It is rejected rather than
-ignored, because an ignored `tokenFile` would fall back to another token. Other
-unknown fields are still allowed.
+**"unknown field "..."; did you mean "..."?"** A config field is spelled close
+to a known one, such as `token_file` or `tokneFile` for `tokenFile`, or is an
+`auth` field written at the top level, such as `tokenPath`. It is rejected
+rather than ignored, because an ignored `tokenFile` would fall back to another
+token. Other unknown fields are still allowed.
 
 **"vault ... sets the config token field, which is deprecated."** The vault
 config holds a literal token. Remove it with `swamp vault edit`, then run

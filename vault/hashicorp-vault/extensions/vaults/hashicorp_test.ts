@@ -3434,6 +3434,12 @@ Deno.test("config schema: a near miss of a known field is rejected, other extra 
       "token-file",
       "ca_cert_path",
       "kv_version",
+      "tokneFile", // transposed letters
+      "tokenFiel",
+      "adress",
+      "tokenPath", // an auth field at the top level
+      "token_path",
+      "role",
     ]
   ) {
     const result = vault.configSchema.safeParse({ ...base, [key]: "x" });
@@ -3444,9 +3450,18 @@ Deno.test("config schema: a near miss of a known field is rejected, other extra 
       key,
     );
   }
+  // Keys that look deliberate are still allowed.
+  for (const key of ["comment", "owner", "tags", "description"]) {
+    assertEquals(
+      vault.configSchema.safeParse({ ...base, [key]: "x" }).success,
+      true,
+      key,
+    );
+  }
+  const tokenPath = vault.configSchema.safeParse({ ...base, tokenPath: "/x" });
   assertEquals(
-    vault.configSchema.safeParse({ ...base, comment: "ops team" }).success,
-    true,
+    tokenPath.error?.issues[0].message,
+    'unknown field "tokenPath"; did you mean "auth.tokenPath" or "tokenFile"?',
   );
 });
 
@@ -3493,6 +3508,25 @@ Deno.test({
     } finally {
       await s.server.shutdown();
       await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "config token: surrounding whitespace is trimmed, as fetch always did",
+  sanitizeResources: false,
+  fn: async () => {
+    const s = startLoginServer();
+    try {
+      // What a YAML block scalar (`token: |`) produces.
+      const provider = vault.createProvider("trim", {
+        address: s.url,
+        token: "  block-token\n",
+      });
+      await provider.get("k");
+      assertEquals(s.data[0].token, "block-token");
+    } finally {
+      await s.server.shutdown();
     }
   },
 });

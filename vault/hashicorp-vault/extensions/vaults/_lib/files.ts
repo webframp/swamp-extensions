@@ -11,9 +11,12 @@
  * `maxBytes`.
  *
  * The path is checked before it is opened, because opening a FIFO blocks, and
- * the open handle is checked again, so a path swapped for another file between
- * the two is caught. Only `maxBytes + 1` bytes are ever read, so a file that
- * grows after the check, or a device such as /dev/zero, cannot exhaust memory.
+ * the open handle is checked again, so a directory or device swapped in
+ * between the two is refused. A FIFO swapped in after the check still blocks
+ * the open: Deno has no non-blocking open, and the swap needs write access to
+ * the directory, which already lets an attacker replace the file itself. Only
+ * `maxBytes + 1` bytes are ever read, so a file that grows after the check,
+ * or a device such as /dev/zero, cannot exhaust memory.
  * Throws an Error whose message is the reason alone, for the caller to wrap.
  */
 export function readBoundedTextFileSync(
