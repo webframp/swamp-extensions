@@ -20,7 +20,12 @@ import {
   type VaultSpanAttributes,
   withVaultSpan,
 } from "./_lib/tracing.ts";
-import { clusterDomains, isClusterLocalHost } from "./_lib/cluster_dns.ts";
+import {
+  clusterDomains,
+  DEFAULT_SA_TOKEN_PATH,
+  isClusterLocalHost,
+  isDefaultTokenPath,
+} from "./_lib/cluster_dns.ts";
 
 /** Shape returned by {@link vault.createProvider}. */
 interface VaultProviderInstance {
@@ -29,10 +34,6 @@ interface VaultProviderInstance {
   list(): Promise<string[]>;
   getName(): string;
 }
-
-/** Where the kubelet mounts a pod's service-account token by default. */
-const DEFAULT_SA_TOKEN_PATH =
-  "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
 /** Characters a mount path segment may contain. */
 const MOUNT_SEGMENT = /^[A-Za-z0-9_.-]+$/;
@@ -680,28 +681,6 @@ function loginAuthenticator(
     },
     refreshable: true,
   };
-}
-
-/**
- * True when `tokenPath` names the kubelet's default token: as written, through
- * `/run` (which `/var/run` usually links to), through the `..data` directory
- * the kubelet's symlinks point into, or with redundant `//` and `/./`
- * segments. When both files exist, resolving symlinks settles any other
- * spelling.
- */
-function isDefaultTokenPath(tokenPath: string): boolean {
-  const normalized = tokenPath
-    .replace(/\/{2,}/g, "/")
-    .replace(/\/(\.\/)+/g, "/")
-    .replace(/^\/run\//, "/var/run/")
-    .replace(/\/\.\.data\/token$/, "/token");
-  if (normalized === DEFAULT_SA_TOKEN_PATH) return true;
-  try {
-    return Deno.realPathSync(tokenPath) ===
-      Deno.realPathSync(DEFAULT_SA_TOKEN_PATH);
-  } catch {
-    return false;
-  }
 }
 
 /** Addresses already warned about, so repeated provider construction warns once. */

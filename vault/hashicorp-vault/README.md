@@ -198,12 +198,14 @@ the cluster, the provider prints a warning to stderr, once per address. A host
 counts as cluster-local when it is a bare Service name (`vault`),
 `<service>.<namespace>.svc`, or any name under a cluster domain, or when it is
 `localhost`, a `127.x.x.x` address or `[::1]`. `cluster.local` is always a
-cluster domain; another one counts only when the pod's `/etc/resolv.conf` search
-list names it (the kubelet writes `svc.<domain>` there). Everything else warns,
-including `service.namespace` short names such as `vault.vault`, any other IPv6
-address, and a name like `vault.prod.svc.example.com` whose domain the pod does
-not use. A single-label name such as `vault` is assumed to be a Service, even
-though a public TLD looks the same. The default token path is recognized as
+cluster domain. Another domain `D` counts only when the last `search` line of
+the pod's `/etc/resolv.conf` has both `svc.D` and `D`, as the kubelet writes
+them. Everything else warns, including `service.namespace` short names such as
+`vault.vault`, any other IPv6 address, a name like `vault.prod.svc.example.com`
+whose domain the pod does not use, a name with an empty label, and absolute
+names with a trailing dot such as `vault.` or `vault.vault.svc.`, which skip the
+search list. A single-label name such as `vault` is assumed to be a Service,
+even though a public TLD looks the same. The default token path is recognized as
 written, through `/run/...`, through the kubelet's `..data` directory, and, when
 both files exist, through any symlink that resolves to it.
 

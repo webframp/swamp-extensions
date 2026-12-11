@@ -7,7 +7,7 @@
     "lint": "deno lint extensions/vaults/",
     "fmt": "deno fmt extensions/vaults/",
     "fmt:check": "deno fmt --check extensions/vaults/",
-    "test": "deno test --allow-env --allow-read=manifest.yaml,.test-tmp --allow-write=.test-tmp --allow-net --allow-run=openssl extensions/vaults/"
+    "test": "deno test --allow-env --allow-read=manifest.yaml,.test-tmp --allow-write=.test-tmp --allow-net --allow-run=openssl,ln extensions/vaults/"
   },
   "lint": {
     "rules": {
