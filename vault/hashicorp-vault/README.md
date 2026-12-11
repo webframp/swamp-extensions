@@ -63,11 +63,13 @@ when the token expires.
 The provider resolves the token in this order: the config `token` field, the
 `VAULT_TOKEN` environment variable, then `~/.vault-token`. Do not put a literal
 token in the config `token` field: the vault config is a plain file that is easy
-to commit, and the token would sit there in cleartext. `VAULT_TOKEN` is read as
-a fallback, but it is not recommended; it leaks into every child process and is
-easy to leave set. A custom Vault token helper (one configured with
-`token_helper` in `~/.vault`) is not consulted, only the `~/.vault-token` file
-the default helper writes.
+to commit, and the token would sit there in cleartext. The field is marked
+sensitive in the config schema, but swamp `20261210.144127.0` still stores vault
+config fields as given and prints them in `swamp vault get`, so the marking does
+not protect a literal token. `VAULT_TOKEN` is read as a fallback, but it is not
+recommended; it leaks into every child process and is easy to leave set. A
+custom Vault token helper (one configured with `token_helper` in `~/.vault`) is
+not consulted, only the `~/.vault-token` file the default helper writes.
 
 ## Kubernetes authentication
 
@@ -191,7 +193,12 @@ spec:
 ```
 
 Use an `https://` address. Over plain HTTP the token crosses the network in
-cleartext.
+cleartext. When the default token path is sent over `http://` to a host outside
+the cluster, the provider prints a warning to stderr, once per address. A host
+counts as cluster-local when it is a bare Service name (`vault`), ends in `.svc`
+or `.cluster.local`, contains `.svc.`, or is a loopback address. A
+`service.namespace` short name such as `vault.vault` is not recognized and
+warns.
 
 ### Token lifecycle
 

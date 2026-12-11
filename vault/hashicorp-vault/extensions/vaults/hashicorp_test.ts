@@ -19,6 +19,7 @@ import {
 } from "npm:@opentelemetry/sdk-trace-base@2.12.0";
 import { AsyncLocalStorageContextManager } from "npm:@opentelemetry/context-async-hooks@2.12.0";
 import { assertVaultExportConformance } from "@swamp-club/swamp-testing";
+import { z } from "npm:zod@4.6.7";
 import { vault } from "./hashicorp.ts";
 
 // ---------------------------------------------------------------------------
@@ -2592,4 +2593,95 @@ Deno.test({
       assertEquals(s.data[0].namespace, "team-a");
     });
   },
+});
+
+// -- Plain-HTTP warning and sensitive token ---------------------------------
+
+/** Captures console.warn around `fn`. */
+function captureWarnings(fn: () => void): string[] {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.join(" "));
+  try {
+    fn();
+  } finally {
+    console.warn = original;
+  }
+  return warnings;
+}
+
+Deno.test("plain-http warning: the default token over http to a remote host warns once", () => {
+  // A unique host per test run: the warning is deduplicated per process.
+  const address = `http://vault-${crypto.randomUUID()}.example.com:8200`;
+  const config = {
+    address,
+    auth: { method: "kubernetes", role: "r" },
+  };
+  const warnings = captureWarnings(() => {
+    vault.createProvider("w1", config);
+    vault.createProvider("w2", config);
+  });
+  assertEquals(warnings.length, 1);
+  assertEquals(warnings[0].includes("plain http"), true);
+  assertEquals(warnings[0].includes('audience "vault"'), true);
+});
+
+Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a projected token", () => {
+  const cases: Record<string, unknown>[] = [
+    { address: "https://vault.example.com", tokenPath: undefined },
+    { address: "http://vault:8200", tokenPath: undefined },
+    { address: "http://vault.vault.svc:8200", tokenPath: undefined },
+    {
+      address: "http://vault.vault.svc.cluster.local:8200",
+      tokenPath: undefined,
+    },
+    { address: "http://127.0.0.1:8200", tokenPath: undefined },
+    { address: "http://[::1]:8200", tokenPath: undefined },
+    { address: "http://localhost:8200", tokenPath: undefined },
+    {
+      address: `http://remote-${crypto.randomUUID()}.example.com`,
+      tokenPath: "/var/run/secrets/vault/token",
+    },
+  ];
+  const warnings = captureWarnings(() => {
+    for (const c of cases) {
+      vault.createProvider("nw", {
+        address: c.address,
+        auth: {
+          method: "jwt",
+          role: "r",
+          ...(c.tokenPath ? { tokenPath: c.tokenPath } : {}),
+        },
+      });
+    }
+  });
+  assertEquals(warnings, []);
+});
+
+Deno.test("plain-http warning: the token chain never warns", async () => {
+  await withEnv(
+    { KUBERNETES_SERVICE_HOST: undefined, VAULT_TOKEN: "t" },
+    () => {
+      const warnings = captureWarnings(() => {
+        vault.createProvider("tok", {
+          address: `http://remote-${crypto.randomUUID()}.example.com`,
+          token: "t",
+        });
+        // auto outside a pod falls back to the token chain.
+        vault.createProvider("auto", {
+          address: `http://remote-${crypto.randomUUID()}.example.com`,
+          auth: { method: "auto", role: "r" },
+        });
+      });
+      assertEquals(warnings, []);
+      return Promise.resolve();
+    },
+  );
+});
+
+Deno.test("config schema: the token field is marked sensitive", () => {
+  const schema = z.toJSONSchema(vault.configSchema, { io: "input" }) as {
+    properties: Record<string, { sensitive?: boolean }>;
+  };
+  assertEquals(schema.properties.token.sensitive, true);
 });

@@ -31,6 +31,14 @@ never read.
 again. The service-account JWT and the Vault token are never recorded, and the
 JWT is stripped from login error messages.
 
+**Added:** A warning on stderr when the pod's default service-account token is
+about to be sent over plain `http://` to a host outside the cluster. That token
+can be replayed against the Kubernetes API.
+
+**Changed:** The config `token` field is marked sensitive in the schema. swamp
+does not yet act on this for vault configs (a literal token is still stored as
+given), so leaving `token` unset and using `vault login` remains the advice.
+
 **Changed:** A config with a top-level `token` and `auth.method` of
 `kubernetes`, `jwt` or `auto` is rejected rather than letting one silently win.
 Unknown fields inside `auth` are rejected, so a misspelled field is an error.

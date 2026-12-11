@@ -110,7 +110,7 @@ const ConfigSchema = z.object({
     "Vault server address (e.g., https://vault.example.com:8200). Falls back " +
       "to the VAULT_ADDR environment variable when unset.",
   ),
-  token: z.string().optional().describe(
+  token: z.string().optional().meta({ sensitive: true }).describe(
     "Vault authentication token. Leave this unset and run `vault login`, which " +
       "stores the token in ~/.vault-token where the provider reads it. A " +
       "literal token here is saved in plaintext in the vault config file and " +
@@ -681,6 +681,46 @@ function loginAuthenticator(
   };
 }
 
+/**
+ * True when `hostname` resolves inside the cluster or the machine: a Service
+ * name (`vault`, `vault.vault.svc`, `vault.vault.svc.cluster.local`) or a
+ * loopback address. Plain HTTP to such a host never leaves the cluster network.
+ */
+function isClusterLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1" || /^127\./.test(host)) {
+    return true;
+  }
+  if (!host.includes(".")) return true;
+  return host.endsWith(".svc") || host.includes(".svc.") ||
+    host.endsWith(".cluster.local");
+}
+
+/** Addresses already warned about, so repeated provider construction warns once. */
+const plainHttpWarned = new Set<string>();
+
+/**
+ * Warns when the default service-account token is about to be sent over
+ * plain HTTP to a host outside the cluster. That token's audience is the
+ * Kubernetes API server, so anything that can read the traffic can replay it
+ * against the cluster. A warning rather than an error: the config may be
+ * deliberate, and the README explains the safer setup.
+ */
+function warnOnPlainHttpDefaultToken(baseUrl: string, tokenPath: string): void {
+  if (tokenPath !== DEFAULT_SA_TOKEN_PATH) return;
+  const url = new URL(baseUrl);
+  if (url.protocol !== "http:" || isClusterLocalHost(url.hostname)) return;
+  if (plainHttpWarned.has(baseUrl)) return;
+  plainHttpWarned.add(baseUrl);
+  console.warn(
+    `@webframp/hashicorp-vault: sending the pod's default service-account ` +
+      `token to ${url.host} over plain http. Its audience is the Kubernetes ` +
+      "API server, so anyone who can read this traffic can replay it against " +
+      "the cluster. Use an https address, and point auth.tokenPath at a " +
+      'projected token with audience "vault".',
+  );
+}
+
 /** True when this process looks like it runs in a pod with a readable SA token. */
 function inKubernetesPod(tokenPath: string): boolean {
   if (!Deno.env.get("KUBERNETES_SERVICE_HOST")) return false;
@@ -715,6 +755,7 @@ function createAuthenticator(
   }
 
   const loginAuth: LoginAuth = auth;
+  warnOnPlainHttpDefaultToken(baseUrl, loginAuth.tokenPath);
   const method = loginAuth.method === "jwt" ? "jwt" : "kubernetes";
   const mount = loginAuth.mount ?? method;
   return loginAuthenticator(
