@@ -20,6 +20,7 @@ import {
   type VaultSpanAttributes,
   withVaultSpan,
 } from "./_lib/tracing.ts";
+import { clusterDomains, isClusterLocalHost } from "./_lib/cluster_dns.ts";
 
 /** Shape returned by {@link vault.createProvider}. */
 interface VaultProviderInstance {
@@ -682,37 +683,26 @@ function loginAuthenticator(
 }
 
 /**
- * True when `hostname` resolves inside the cluster or the machine: a Service
- * name (`vault`, `vault.vault.svc`, `vault.vault.svc.<cluster domain>`), a name
- * under `.cluster.local`, or a loopback address. Plain HTTP to such a host
- * never leaves the cluster network.
- *
- * `hostname` is a WHATWG URL hostname: lowercased, IPv6 in brackets, and every
- * numeric IPv4 form (`2130706433`, `0x7f.1`) normalized to a dotted quad.
+ * True when `tokenPath` names the kubelet's default token: as written, through
+ * `/run` (which `/var/run` usually links to), through the `..data` directory
+ * the kubelet's symlinks point into, or with redundant `//` and `/./`
+ * segments. When both files exist, resolving symlinks settles any other
+ * spelling.
  */
-function isClusterLocalHost(hostname: string): boolean {
-  // IPv6 has no Service names; only the loopback address is local.
-  if (hostname.startsWith("[")) return hostname === "[::1]";
-  if (hostname === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(hostname)) {
-    return true;
+function isDefaultTokenPath(tokenPath: string): boolean {
+  const normalized = tokenPath
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/(\.\/)+/g, "/")
+    .replace(/^\/run\//, "/var/run/")
+    .replace(/\/\.\.data\/token$/, "/token");
+  if (normalized === DEFAULT_SA_TOKEN_PATH) return true;
+  try {
+    return Deno.realPathSync(tokenPath) ===
+      Deno.realPathSync(DEFAULT_SA_TOKEN_PATH);
+  } catch {
+    return false;
   }
-  const labels = hostname.split(".");
-  // A bare Service name in the pod's own namespace.
-  if (labels.length === 1) return true;
-  // <service>.<namespace>.svc[.<cluster domain>]. Anchored on the third label,
-  // so a name like evil.svc.attacker.com does not qualify.
-  if (labels.length >= 3 && labels[2] === "svc") return true;
-  return hostname.endsWith(".cluster.local");
 }
-
-/**
- * The kubelet's default token path, also as reached through `/run`, which
- * `/var/run` usually links to. Either one sends the API-audience token.
- */
-const DEFAULT_SA_TOKEN_PATHS = new Set([
-  DEFAULT_SA_TOKEN_PATH,
-  DEFAULT_SA_TOKEN_PATH.replace(/^\/var\/run\//, "/run/"),
-]);
 
 /** Addresses already warned about, so repeated provider construction warns once. */
 const plainHttpWarned = new Set<string>();
@@ -725,9 +715,10 @@ const plainHttpWarned = new Set<string>();
  * deliberate, and the README explains the safer setup.
  */
 function warnOnPlainHttpDefaultToken(baseUrl: string, tokenPath: string): void {
-  if (!DEFAULT_SA_TOKEN_PATHS.has(tokenPath)) return;
   const url = new URL(baseUrl);
-  if (url.protocol !== "http:" || isClusterLocalHost(url.hostname)) return;
+  if (url.protocol !== "http:") return;
+  if (!isDefaultTokenPath(tokenPath)) return;
+  if (isClusterLocalHost(url.hostname, clusterDomains())) return;
   if (plainHttpWarned.has(baseUrl)) return;
   plainHttpWarned.add(baseUrl);
   console.warn(

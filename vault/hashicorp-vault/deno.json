@@ -3,7 +3,7 @@
     "strict": true
   },
   "tasks": {
-    "check": "deno check extensions/vaults/hashicorp.ts extensions/vaults/hashicorp_test.ts",
+    "check": "deno check extensions/vaults/hashicorp.ts extensions/vaults/hashicorp_test.ts extensions/vaults/_lib/cluster_dns_test.ts",
     "lint": "deno lint extensions/vaults/",
     "fmt": "deno fmt extensions/vaults/",
     "fmt:check": "deno fmt --check extensions/vaults/",

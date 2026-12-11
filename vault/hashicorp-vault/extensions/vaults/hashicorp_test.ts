@@ -2635,6 +2635,7 @@ Deno.test("plain-http warning: remote hosts that look local still warn", () => {
     `http://127.${id}.example.com`, // starts with 127. but is a DNS name
     `http://127.0.0.1.${id}.nip.io`,
     `http://evil.svc.${id}.com`, // "svc" not in the namespace position
+    `http://vault.prod.svc.${id}.example.com`, // untrusted domain after svc
     `http://x.cluster.local.${id}.com`,
   ];
   const warnings = captureWarnings(() => {
@@ -2648,18 +2649,22 @@ Deno.test("plain-http warning: remote hosts that look local still warn", () => {
   assertEquals(warnings.length, addresses.length);
 });
 
-Deno.test("plain-http warning: the /run form of the default token path warns", () => {
+Deno.test("plain-http warning: other spellings of the default token path warn", () => {
+  const spellings = [
+    "/run/secrets/kubernetes.io/serviceaccount/token",
+    "/var/run/secrets/kubernetes.io/serviceaccount/..data/token",
+    "/var/run//secrets/kubernetes.io/serviceaccount/token",
+    "/var/run/./secrets/kubernetes.io/serviceaccount/token",
+  ];
   const warnings = captureWarnings(() => {
-    vault.createProvider("run", {
-      address: `http://vault-${crypto.randomUUID()}.example.com`,
-      auth: {
-        method: "kubernetes",
-        role: "r",
-        tokenPath: "/run/secrets/kubernetes.io/serviceaccount/token",
-      },
-    });
+    for (const tokenPath of spellings) {
+      vault.createProvider("run", {
+        address: `http://vault-${crypto.randomUUID()}.example.com`,
+        auth: { method: "kubernetes", role: "r", tokenPath },
+      });
+    }
   });
-  assertEquals(warnings.length, 1);
+  assertEquals(warnings.length, spellings.length);
 });
 
 Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a projected token", () => {
@@ -2671,11 +2676,8 @@ Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a p
       address: "http://vault.vault.svc.cluster.local:8200",
       tokenPath: undefined,
     },
-    // A custom cluster domain, and a name under cluster.local.
-    {
-      address: "http://vault.vault.svc.corp.internal:8200",
-      tokenPath: undefined,
-    },
+    // A name under cluster.local. A custom cluster domain is trusted only when
+    // /etc/resolv.conf names it; see _lib/cluster_dns_test.ts.
     { address: "http://vault.team.cluster.local:8200", tokenPath: undefined },
     { address: "http://127.0.0.1:8200", tokenPath: undefined },
     { address: "http://2130706433:8200", tokenPath: undefined }, // 127.0.0.1

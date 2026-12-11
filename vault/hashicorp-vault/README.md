@@ -195,12 +195,17 @@ spec:
 Use an `https://` address. Over plain HTTP the token crosses the network in
 cleartext. When the default token path is sent over `http://` to a host outside
 the cluster, the provider prints a warning to stderr, once per address. A host
-counts as cluster-local when it is a bare Service name (`vault`), has the form
-`<service>.<namespace>.svc` with or without a cluster domain after it, ends in
-`.cluster.local`, or is `localhost`, a `127.x.x.x` address or `[::1]`. A
-`service.namespace` short name such as `vault.vault`, and any other IPv6
-address, warn. The default token path counts in both its `/var/run/...` and
-`/run/...` forms.
+counts as cluster-local when it is a bare Service name (`vault`),
+`<service>.<namespace>.svc`, or any name under a cluster domain, or when it is
+`localhost`, a `127.x.x.x` address or `[::1]`. `cluster.local` is always a
+cluster domain; another one counts only when the pod's `/etc/resolv.conf` search
+list names it (the kubelet writes `svc.<domain>` there). Everything else warns,
+including `service.namespace` short names such as `vault.vault`, any other IPv6
+address, and a name like `vault.prod.svc.example.com` whose domain the pod does
+not use. A single-label name such as `vault` is assumed to be a Service, even
+though a public TLD looks the same. The default token path is recognized as
+written, through `/run/...`, through the kubelet's `..data` directory, and, when
+both files exist, through any symlink that resolves to it.
 
 ### Token lifecycle
 
