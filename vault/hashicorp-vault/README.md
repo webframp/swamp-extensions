@@ -195,10 +195,12 @@ spec:
 Use an `https://` address. Over plain HTTP the token crosses the network in
 cleartext. When the default token path is sent over `http://` to a host outside
 the cluster, the provider prints a warning to stderr, once per address. A host
-counts as cluster-local when it is a bare Service name (`vault`), ends in `.svc`
-or `.cluster.local`, contains `.svc.`, or is a loopback address. A
-`service.namespace` short name such as `vault.vault` is not recognized and
-warns.
+counts as cluster-local when it is a bare Service name (`vault`), has the form
+`<service>.<namespace>.svc` with or without a cluster domain after it, ends in
+`.cluster.local`, or is `localhost`, a `127.x.x.x` address or `[::1]`. A
+`service.namespace` short name such as `vault.vault`, and any other IPv6
+address, warn. The default token path counts in both its `/var/run/...` and
+`/run/...` forms.
 
 ### Token lifecycle
 

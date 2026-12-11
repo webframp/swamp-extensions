@@ -2626,6 +2626,42 @@ Deno.test("plain-http warning: the default token over http to a remote host warn
   assertEquals(warnings[0].includes('audience "vault"'), true);
 });
 
+Deno.test("plain-http warning: remote hosts that look local still warn", () => {
+  // Each address is made unique so the per-address dedup cannot hide a miss.
+  const id = crypto.randomUUID().slice(0, 8);
+  const addresses = [
+    `http://[2001:db8::${id.slice(0, 4)}]:8200`, // IPv6 has no Service names
+    `http://[::ffff:8.8.${parseInt(id.slice(0, 2), 16)}.8]`, // mapped IPv4
+    `http://127.${id}.example.com`, // starts with 127. but is a DNS name
+    `http://127.0.0.1.${id}.nip.io`,
+    `http://evil.svc.${id}.com`, // "svc" not in the namespace position
+    `http://x.cluster.local.${id}.com`,
+  ];
+  const warnings = captureWarnings(() => {
+    for (const address of addresses) {
+      vault.createProvider("remote", {
+        address,
+        auth: { method: "jwt", role: "r" },
+      });
+    }
+  });
+  assertEquals(warnings.length, addresses.length);
+});
+
+Deno.test("plain-http warning: the /run form of the default token path warns", () => {
+  const warnings = captureWarnings(() => {
+    vault.createProvider("run", {
+      address: `http://vault-${crypto.randomUUID()}.example.com`,
+      auth: {
+        method: "kubernetes",
+        role: "r",
+        tokenPath: "/run/secrets/kubernetes.io/serviceaccount/token",
+      },
+    });
+  });
+  assertEquals(warnings.length, 1);
+});
+
 Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a projected token", () => {
   const cases: Record<string, unknown>[] = [
     { address: "https://vault.example.com", tokenPath: undefined },
@@ -2635,7 +2671,14 @@ Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a p
       address: "http://vault.vault.svc.cluster.local:8200",
       tokenPath: undefined,
     },
+    // A custom cluster domain, and a name under cluster.local.
+    {
+      address: "http://vault.vault.svc.corp.internal:8200",
+      tokenPath: undefined,
+    },
+    { address: "http://vault.team.cluster.local:8200", tokenPath: undefined },
     { address: "http://127.0.0.1:8200", tokenPath: undefined },
+    { address: "http://2130706433:8200", tokenPath: undefined }, // 127.0.0.1
     { address: "http://[::1]:8200", tokenPath: undefined },
     { address: "http://localhost:8200", tokenPath: undefined },
     {
@@ -2658,6 +2701,10 @@ Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a p
   assertEquals(warnings, []);
 });
 
+// `auto` inside a pod reaches the warning through the same line as
+// `kubernetes` (createAuthenticator, once `auto` has chosen a login). A test
+// cannot put it there: the warning fires only for the kubelet's own token path,
+// and `auto` only logs in when that file exists, which it does not here.
 Deno.test("plain-http warning: the token chain never warns", async () => {
   await withEnv(
     { KUBERNETES_SERVICE_HOST: undefined, VAULT_TOKEN: "t" },
