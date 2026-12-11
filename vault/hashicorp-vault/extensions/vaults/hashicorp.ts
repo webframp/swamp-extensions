@@ -291,15 +291,20 @@ async function vaultFetch(
       // Location's query string is the server's, not ours to print.
       await response.body?.cancel();
       let target = "another location";
+      let hint = "";
       try {
-        target = new URL(location, current).origin;
+        const next = new URL(location, current);
+        if (next.origin !== "null") target = next.origin;
+        if (current.protocol === "http:" && next.protocol === "https:") {
+          hint = " The server is moving you to https: set address to " +
+            `${next.origin}.`;
+        }
       } catch {
         // Keep the generic wording.
       }
       throw new Error(
         `Vault ${operation} request failed${context}: ${response.status} ` +
-          `redirect to ${target} not followed (only 307 and 308 are). If ` +
-          "the server is moving you to https, set address to the https URL.",
+          `redirect to ${target} not followed (only 307 and 308 are).${hint}`,
       );
     }
     if (!REDIRECT_STATUSES.has(response.status) || location === null) {

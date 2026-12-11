@@ -3080,3 +3080,36 @@ Deno.test({
     }
   },
 });
+
+Deno.test({
+  name:
+    "redirects: the 30x message names a usable target and hints only for http to https",
+  sanitizeResources: false,
+  fn: async () => {
+    const cases: [string, string, boolean][] = [
+      ["https://vault.example.com/v1/x", "https://vault.example.com", true],
+      ["javascript:alert(1)", "another location", false],
+      ["/v1/secret/data/k/", "", false], // same origin: no https hint
+    ];
+    for (const [location, target, hint] of cases) {
+      const r = startRedirector(() => location, 301);
+      try {
+        const provider = vault.createProvider("hint", {
+          address: r.url,
+          token: "t",
+        });
+        const err = await assertRejects(() => provider.get("k"), Error);
+        const named = target || r.url;
+        assertEquals(
+          err.message.includes(`301 redirect to ${named} not followed`),
+          true,
+          `${location}: ${err.message}`,
+        );
+        assertEquals(err.message.includes("null"), false, location);
+        assertEquals(err.message.includes("set address to"), hint, location);
+      } finally {
+        await r.server.shutdown();
+      }
+    }
+  },
+});
