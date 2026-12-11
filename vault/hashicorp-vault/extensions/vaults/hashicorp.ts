@@ -301,8 +301,10 @@ async function vaultFetch(
           current.protocol === "http:" && next.protocol === "https:" &&
           next.hostname === current.hostname
         ) {
-          hint = " The server is moving you to https: change address to " +
-            "https://, keeping its host and path.";
+          // The hostname matches, so naming it with the target's port is
+          // safe, and the port is often what changes (8200 to 443).
+          hint = " The server is moving you to https: change address (or " +
+            `VAULT_ADDR) to https://${next.host}, keeping its path.`;
         }
       } catch {
         // Keep the generic wording.

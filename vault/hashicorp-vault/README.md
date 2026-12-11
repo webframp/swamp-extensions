@@ -374,11 +374,11 @@ way by the schema.
 **"... 301 redirect to `<origin>` not followed (only 307 and 308 are)."** Only
 Vault's own standby redirects (307, 308) are followed. A 301, 302 or 303 usually
 comes from an ingress or load balancer moving `http://` to `https://`; when it
-stays on the same host, the message says so: change `address` to `https://` and
-keep its host and path. A redirect to another host is named but not recommended,
-because a plain-http response can be forged. A redirect within the same server,
-such as an added trailing slash, means `address` or `mount` points at the wrong
-path.
+stays on the same host, the message names the `https://` host and port to set in
+`address` (or `VAULT_ADDR`), keeping its path. A redirect to another host is
+named but not recommended, because a plain-http response can be forged. A
+redirect within the same server, such as an added trailing slash, means
+`address` or `mount` points at the wrong path.
 
 **"Cannot read caCertPath ..."** The file named by `caCertPath` does not exist,
 is not readable by the swamp process, is not a regular file, or is larger than 1

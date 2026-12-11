@@ -3083,12 +3083,13 @@ Deno.test({
 
 Deno.test({
   name:
-    "redirects: the 30x message names a usable target and hints only for http to https",
+    "redirects: the 30x message names a usable target and hints only for a same-host http to https move",
   sanitizeResources: false,
   fn: async () => {
     const cases: [string, string, boolean][] = [
-      // Same host, http to https: the hint, without naming a path to drop.
+      // Same host, http to https: the hint names host and port, not a path.
       ["https://localhost/vault/v1/x", "https://localhost", true],
+      ["https://localhost:8443/v1/x", "https://localhost:8443", true],
       // Another host over plain http could be injected: named, not endorsed.
       ["https://vault.example.com/v1/x", "https://vault.example.com", false],
       ["javascript:alert(1)", "another location", false],
@@ -3109,7 +3110,12 @@ Deno.test({
           `${location}: ${err.message}`,
         );
         assertEquals(err.message.includes("null"), false, location);
-        assertEquals(err.message.includes("change address to"), hint, location);
+        assertEquals(
+          err.message.includes(`change address (or VAULT_ADDR) to ${target},`),
+          hint,
+          location,
+        );
+        assertEquals(err.message.includes("/vault/v1"), false, location);
       } finally {
         await r.server.shutdown();
       }
@@ -3145,7 +3151,7 @@ Deno.test({
         err.message.includes("301 redirect to https://localhost"),
         true,
       );
-      assertEquals(err.message.includes("change address to"), false);
+      assertEquals(err.message.includes("change address"), false);
     } finally {
       await server?.shutdown();
       await Deno.remove(dir, { recursive: true });
