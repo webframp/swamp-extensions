@@ -693,7 +693,9 @@ Deno.test({
  * defers its export callback through a timer, and Deno's test sanitizer reports
  * that timer as a leak if the provider is torn down first.
  */
-async function withSpans(fn: () => Promise<void>): Promise<ReadableSpan[]> {
+async function withSpans(
+  fn: (exporter: InMemorySpanExporter) => Promise<void>,
+): Promise<ReadableSpan[]> {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
@@ -702,7 +704,7 @@ async function withSpans(fn: () => Promise<void>): Promise<ReadableSpan[]> {
   otelContext.setGlobalContextManager(ctxManager);
   otelTrace.setGlobalTracerProvider(provider);
   try {
-    await fn();
+    await fn(exporter);
     await provider.forceFlush();
     await new Promise((resolve) => setTimeout(resolve, 0));
     return exporter.getFinishedSpans();
@@ -2165,13 +2167,24 @@ Deno.test({
       // Inside the refresh window: the refresh fails, the old token works.
       // The clock stays shifted until the background refresh has settled, so
       // its failure handler sees the same time as the reads.
-      await withClockOffset((LEASE_SECONDS - 30) * 1000, async () => {
-        assertEquals(await provider.get("k"), "the-secret");
-        await waitFor(() => s.logins.length === 2);
-        await settle();
-        // The old token was put back: no login within the retry backoff.
-        await provider.get("k");
-        assertEquals(s.logins.length, 2);
+      await withSpans(async (exporter) => {
+        await withClockOffset((LEASE_SECONDS - 30) * 1000, async () => {
+          assertEquals(await provider.get("k"), "the-secret");
+          // The login span ends with ERROR before the rejection reaches the
+          // failure handler, which then runs in the same microtask drain. So
+          // once the span is visible from a timer, the handler has run, and
+          // the read below cannot pass by joining the refresh still in flight.
+          await waitFor(() =>
+            exporter.getFinishedSpans().some((sp) =>
+              sp.name === "Vault login" &&
+              sp.status.code === SpanStatusCode.ERROR
+            )
+          );
+          await new Promise((r) => setTimeout(r, 0));
+          // The old token was put back: no login within the retry backoff.
+          await provider.get("k");
+          assertEquals(s.logins.length, 2);
+        });
       });
       assertEquals(s.data.map((d) => d.token), [
         "token-0",
