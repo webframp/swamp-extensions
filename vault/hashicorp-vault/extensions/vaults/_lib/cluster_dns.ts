@@ -26,65 +26,85 @@ function isMultiLabelName(name: string): boolean {
   return labels.length >= 2 && labels.every((l) => l !== "");
 }
 
+/** What a pod's resolv.conf says about cluster DNS. */
+export interface ClusterDns {
+  /** Domains whose names resolve inside the cluster. Always has `cluster.local`. */
+  domains: Set<string>;
+  /**
+   * True when the search list expands names through the cluster's DNS, which
+   * is what makes a bare `vault` or `vault.vault.svc` a Service. False with
+   * `dnsPolicy: Default`, host networking, or no readable resolv.conf: then a
+   * bare name expands through the node's search domains instead.
+   */
+  clusterFirst: boolean;
+}
+
 /**
- * Cluster domains named in a resolv.conf.
+ * Reads cluster DNS facts from resolv.conf text.
  *
- * Only the last `search` line counts, as it does for the resolver. Within it,
- * a domain `D` is trusted only when the line has both `svc.D` and `D`, the
- * pair the kubelet writes (after `<namespace>.svc.D`). A lone `svc.example.com`
- * entry on a corporate machine is not enough, and a single-label `D` such as
- * `com` is never trusted.
+ * The effective search list is the last non-empty `search` line, or a later
+ * `domain` line, which replaces it, as glibc does. Within it, a domain `D` other
+ * than `cluster.local` is trusted only when the list has both `svc.D` and `D`,
+ * the pair the kubelet writes (after `<namespace>.svc.D`), and `D` has at least
+ * two labels. A lone `svc.example.com` entry on a corporate machine is not
+ * enough, and `com` is never a cluster domain. The search list proves cluster
+ * DNS when it has `svc.D` for a trusted `D`.
  */
-export function clusterDomainsFrom(resolvConf: string): Set<string> {
+export function clusterDnsFrom(resolvConf: string): ClusterDns {
   let entries: string[] = [];
   for (const line of resolvConf.split("\n")) {
     const fields = line.trim().split(/\s+/);
-    if (fields[0] === "search") {
-      entries = fields.slice(1).map((e) => e.toLowerCase().replace(/\.$/, ""));
-    }
+    const values = fields.slice(1).filter((f) => f !== "");
+    if (values.length === 0) continue;
+    if (fields[0] === "search") entries = values;
+    else if (fields[0] === "domain") entries = [values[0]];
+    else continue;
+    entries = entries.map((e) => e.toLowerCase().replace(/\.$/, ""));
   }
   const present = new Set(entries);
-  const domains = new Set<string>();
+  const domains = new Set([DEFAULT_CLUSTER_DOMAIN]);
   for (const entry of entries) {
     if (!entry.startsWith("svc.")) continue;
     const domain = entry.slice("svc.".length);
     if (isMultiLabelName(domain) && present.has(domain)) domains.add(domain);
   }
-  return domains;
+  const clusterFirst = [...domains].some((d) => present.has(`svc.${d}`));
+  return { domains, clusterFirst };
 }
 
-/** Trusted cluster domains per resolv.conf path, read once per process. */
-const clusterDomainCache = new Map<string, Set<string>>();
+/** Cluster DNS facts per resolv.conf path, read once per process. */
+const clusterDnsCache = new Map<string, ClusterDns>();
 
 /**
- * Cluster domains this process can trust: `cluster.local`, plus any that
- * `resolvConfPath` names. A missing, oversized or unreadable file adds
- * nothing. The file does not change during a pod's life, so it is read once.
+ * Cluster DNS facts for this process, from `resolvConfPath`. A missing,
+ * oversized, unreadable or non-regular file (a FIFO would block) yields only
+ * `cluster.local` and no cluster DNS. The file does not change during a pod's
+ * life, so it is read once.
  */
-export function clusterDomains(
-  resolvConfPath = "/etc/resolv.conf",
-): Set<string> {
-  const cached = clusterDomainCache.get(resolvConfPath);
+export function clusterDns(resolvConfPath = "/etc/resolv.conf"): ClusterDns {
+  const cached = clusterDnsCache.get(resolvConfPath);
   if (cached) return cached;
-  const domains = new Set([DEFAULT_CLUSTER_DOMAIN]);
+  let dns: ClusterDns = {
+    domains: new Set([DEFAULT_CLUSTER_DOMAIN]),
+    clusterFirst: false,
+  };
   try {
     const info = Deno.statSync(resolvConfPath);
     if (info.isFile && info.size <= MAX_RESOLV_CONF_BYTES) {
-      const text = Deno.readTextFileSync(resolvConfPath);
-      for (const d of clusterDomainsFrom(text)) domains.add(d);
+      dns = clusterDnsFrom(Deno.readTextFileSync(resolvConfPath));
     }
   } catch {
-    // No resolv.conf, or not readable: only the default domain is trusted.
+    // No resolv.conf, or not readable: keep the defaults.
   }
-  clusterDomainCache.set(resolvConfPath, domains);
-  return domains;
+  clusterDnsCache.set(resolvConfPath, dns);
+  return dns;
 }
 
 /**
  * True when `hostname` resolves inside the cluster or the machine:
  *
- * - a bare Service name in the pod's own namespace (`vault`);
- * - `<service>.<namespace>.svc`, which the pod's search list expands;
+ * - with cluster DNS, a bare Service name in the pod's own namespace (`vault`)
+ *   or `<service>.<namespace>.svc`, both of which the search list expands;
  * - any name under a trusted cluster domain;
  * - `localhost`, a `127.x.x.x` address, or `[::1]`.
  *
@@ -97,7 +117,7 @@ export function clusterDomains(
  */
 export function isClusterLocalHost(
   hostname: string,
-  domains: Set<string>,
+  dns: ClusterDns,
 ): boolean {
   // IPv6 has no Service names; only the loopback address is local.
   if (hostname.startsWith("[")) return hostname === "[::1]";
@@ -106,11 +126,14 @@ export function isClusterLocalHost(
   const labels = host.split(".");
   if (labels.some((l) => l === "")) return false;
   if (host === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(host)) return true;
-  // Relative names only: these rely on the search list.
-  if (!absolute && labels.length === 1) return true;
-  if (!absolute && labels.length === 3 && labels[2] === "svc") return true;
+  // Relative names rely on the search list, so only cluster DNS makes them
+  // Services. Without it `vault` becomes `vault.<node search domain>`.
+  if (dns.clusterFirst && !absolute) {
+    if (labels.length === 1) return true;
+    if (labels.length === 3 && labels[2] === "svc") return true;
+  }
   // Fully qualified under a cluster domain, with or without the trailing dot.
-  for (const domain of domains) {
+  for (const domain of dns.domains) {
     if (host.endsWith(`.${domain}`)) return true;
   }
   return false;

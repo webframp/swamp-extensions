@@ -2670,14 +2670,14 @@ Deno.test("plain-http warning: other spellings of the default token path warn", 
 Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a projected token", () => {
   const cases: Record<string, unknown>[] = [
     { address: "https://vault.example.com", tokenPath: undefined },
-    { address: "http://vault:8200", tokenPath: undefined },
-    { address: "http://vault.vault.svc:8200", tokenPath: undefined },
     {
       address: "http://vault.vault.svc.cluster.local:8200",
       tokenPath: undefined,
     },
-    // A name under cluster.local. A custom cluster domain is trusted only when
-    // /etc/resolv.conf names it; see _lib/cluster_dns_test.ts.
+    // Fully qualified names under cluster.local. Bare and `<svc>.<ns>.svc`
+    // names count only with cluster DNS, and a custom domain only when
+    // /etc/resolv.conf names it; the test task cannot read that file, so both
+    // are covered in _lib/cluster_dns_test.ts.
     { address: "http://vault.team.cluster.local:8200", tokenPath: undefined },
     { address: "http://127.0.0.1:8200", tokenPath: undefined },
     { address: "http://2130706433:8200", tokenPath: undefined }, // 127.0.0.1

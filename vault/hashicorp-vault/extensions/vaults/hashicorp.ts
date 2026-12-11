@@ -21,7 +21,7 @@ import {
   withVaultSpan,
 } from "./_lib/tracing.ts";
 import {
-  clusterDomains,
+  clusterDns,
   DEFAULT_SA_TOKEN_PATH,
   isClusterLocalHost,
   isDefaultTokenPath,
@@ -697,7 +697,7 @@ function warnOnPlainHttpDefaultToken(baseUrl: string, tokenPath: string): void {
   const url = new URL(baseUrl);
   if (url.protocol !== "http:") return;
   if (!isDefaultTokenPath(tokenPath)) return;
-  if (isClusterLocalHost(url.hostname, clusterDomains())) return;
+  if (isClusterLocalHost(url.hostname, clusterDns())) return;
   if (plainHttpWarned.has(baseUrl)) return;
   plainHttpWarned.add(baseUrl);
   console.warn(

@@ -2,8 +2,9 @@
 
 import { assertEquals } from "jsr:@std/assert@1.0.19";
 import {
-  clusterDomains,
-  clusterDomainsFrom,
+  type ClusterDns,
+  clusterDns,
+  clusterDnsFrom,
   isClusterLocalHost,
   isDefaultTokenPath,
 } from "./cluster_dns.ts";
@@ -11,7 +12,20 @@ import {
 /** Hostname as the URL parser produces it. */
 const h = (address: string) => new URL(address).hostname;
 
-const DEFAULT = new Set(["cluster.local"]);
+/** A pod using cluster DNS with the default domain. */
+const CLUSTER_FIRST: ClusterDns = {
+  domains: new Set(["cluster.local"]),
+  clusterFirst: true,
+};
+
+/** A pod whose resolv.conf is the node's (dnsPolicy: Default, hostNetwork). */
+const NODE_DNS: ClusterDns = {
+  domains: new Set(["cluster.local"]),
+  clusterFirst: false,
+};
+
+/** The search line the kubelet writes for namespace `ns`. */
+const KUBELET = (d: string) => `search ns.svc.${d} svc.${d} ${d}`;
 
 /** A temp dir under the one path the test task may read and write. */
 async function makeTestDir(): Promise<string> {
@@ -19,81 +33,134 @@ async function makeTestDir(): Promise<string> {
   return await Deno.makeTempDir({ dir: ".test-tmp" });
 }
 
-// -- clusterDomainsFrom -----------------------------------------------------
+/** Runs a command with a clean environment (Nix shells set LD_LIBRARY_PATH). */
+function command(cmd: string, args: string[]): Deno.Command {
+  return new Deno.Command(cmd, {
+    args,
+    clearEnv: true,
+    env: { PATH: Deno.env.get("PATH") ?? "" },
+    stdout: "null",
+    stderr: "null",
+  });
+}
 
-Deno.test("clusterDomainsFrom: trusts the domain of a kubelet search line", () => {
+// -- clusterDnsFrom ---------------------------------------------------------
+
+Deno.test("clusterDnsFrom: a kubelet search line trusts its domain and proves cluster DNS", () => {
   const conf = [
     "nameserver 10.96.0.10",
-    "search team-a.svc.corp.internal svc.corp.internal corp.internal example.com",
+    `${KUBELET("corp.internal")} example.com`,
     "options ndots:5",
   ].join("\n");
-  assertEquals([...clusterDomainsFrom(conf)], ["corp.internal"]);
+  const dns = clusterDnsFrom(conf);
+  assertEquals([...dns.domains].sort(), ["cluster.local", "corp.internal"]);
+  assertEquals(dns.clusterFirst, true);
+  assertEquals(clusterDnsFrom(KUBELET("cluster.local")).clusterFirst, true);
 });
 
-Deno.test("clusterDomainsFrom: tabs, case and trailing dots parse", () => {
+Deno.test("clusterDnsFrom: tabs, case and trailing dots parse", () => {
   const conf = "search\tA.SVC.K8S.LAN.\tSVC.K8S.LAN.\tK8S.LAN.\r\n";
-  assertEquals([...clusterDomainsFrom(conf)], ["k8s.lan"]);
+  assertEquals(clusterDnsFrom(conf).domains.has("k8s.lan"), true);
 });
 
-Deno.test("clusterDomainsFrom: entries that are not a kubelet pair add nothing", () => {
+Deno.test("clusterDnsFrom: entries that are not a kubelet pair add nothing", () => {
   const cases = [
     "search svc.example.com", // svc.D without D: a corporate subdomain
     "search example.com mysvc.example.com svc-x.example.com",
     "search svc.com com", // single-label domain
+    "search svc.local local",
     "search svc..x .x", // empty label
-    "domain svc.corp.internal", // not a search line
+    "domain svc.corp.internal", // a domain line is a one-entry search list
     "# search svc.corp.internal corp.internal",
   ];
   for (const conf of cases) {
-    assertEquals(clusterDomainsFrom(conf).size, 0, conf);
+    const dns = clusterDnsFrom(conf);
+    assertEquals([...dns.domains], ["cluster.local"], conf);
+    assertEquals(dns.clusterFirst, false, conf);
   }
 });
 
-Deno.test("clusterDomainsFrom: only the last search line counts", () => {
-  const conf = "search svc.a.com a.com\nsearch b.com\n";
-  assertEquals(clusterDomainsFrom(conf).size, 0);
-  const later = "search b.com\nsearch svc.a.com a.com\n";
-  assertEquals([...clusterDomainsFrom(later)], ["a.com"]);
+Deno.test("clusterDnsFrom: the effective search list is the last one, as in glibc", () => {
+  // A later search line replaces an earlier one.
+  assertEquals(
+    clusterDnsFrom(`${KUBELET("a.com")}\nsearch b.com\n`).domains.has("a.com"),
+    false,
+  );
+  assertEquals(
+    clusterDnsFrom(`search b.com\n${KUBELET("a.com")}\n`).domains.has("a.com"),
+    true,
+  );
+  // An empty search line is skipped, not a reset.
+  assertEquals(
+    clusterDnsFrom(`${KUBELET("a.com")}\nsearch  \n`).domains.has("a.com"),
+    true,
+  );
+  // A later domain line replaces the search list.
+  const replaced = clusterDnsFrom(`${KUBELET("a.com")}\ndomain corp.com\n`);
+  assertEquals(replaced.domains.has("a.com"), false);
+  assertEquals(replaced.clusterFirst, false);
 });
 
-// -- clusterDomains (file read) ---------------------------------------------
+// -- clusterDns (file read) -------------------------------------------------
 
-Deno.test("clusterDomains: reads a resolv.conf file, and ignores a missing one", async () => {
+Deno.test("clusterDns: reads a resolv.conf file, and ignores a missing one", async () => {
   const dir = await makeTestDir();
   try {
     const path = `${dir}/resolv.conf`;
-    await Deno.writeTextFile(
-      path,
-      "search ns.svc.corp.internal svc.corp.internal corp.internal\n",
-    );
-    assertEquals([...clusterDomains(path)].sort(), [
-      "cluster.local",
-      "corp.internal",
-    ]);
-    assertEquals([...clusterDomains(`${dir}/missing`)], ["cluster.local"]);
+    await Deno.writeTextFile(path, `${KUBELET("corp.internal")}\n`);
+    const dns = clusterDns(path);
+    assertEquals([...dns.domains].sort(), ["cluster.local", "corp.internal"]);
+    assertEquals(dns.clusterFirst, true);
+    assertEquals(clusterDns(`${dir}/missing`).clusterFirst, false);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
 });
 
-Deno.test("clusterDomains: an oversized or non-regular file is not read", async () => {
+Deno.test("clusterDns: an oversized file is not read", async () => {
   const dir = await makeTestDir();
   try {
     const big = `${dir}/big.conf`;
     await Deno.writeTextFile(
       big,
-      "search ns.svc.big.lan svc.big.lan big.lan\n" + "#".repeat(70 * 1024),
+      `${KUBELET("big.lan")}\n` + "#".repeat(70 * 1024),
     );
-    assertEquals([...clusterDomains(big)], ["cluster.local"]);
-    assertEquals([...clusterDomains(dir)], ["cluster.local"]);
+    assertEquals([...clusterDns(big).domains], ["cluster.local"]);
   } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("clusterDns: a FIFO is not read", async () => {
+  const dir = await makeTestDir();
+  const fifo = `${dir}/resolv.fifo`;
+  let writer: Deno.ChildProcess | undefined;
+  try {
+    assertEquals((await command("mkfifo", [fifo]).output()).success, true);
+    // Without the regular-file check, the synchronous read blocks until this
+    // writer appears a second later, then trusts what it wrote. With the
+    // check, nothing is read and the writer is killed before it opens.
+    writer = command("sh", [
+      "-c",
+      `sleep 1; printf '${KUBELET("fifo.lan")}\\n' > "${fifo}"`,
+    ]).spawn();
+    const dns = clusterDns(fifo);
+    assertEquals([...dns.domains], ["cluster.local"]);
+    assertEquals(dns.clusterFirst, false);
+  } finally {
+    try {
+      writer?.kill();
+    } catch {
+      // Already exited.
+    }
+    await writer?.status;
     await Deno.remove(dir, { recursive: true });
   }
 });
 
 // -- isClusterLocalHost -----------------------------------------------------
 
-Deno.test("isClusterLocalHost: in-cluster names are local", () => {
+Deno.test("isClusterLocalHost: in-cluster names are local with cluster DNS", () => {
   const local = [
     "http://vault:8200",
     "http://vault.vault.svc:8200",
@@ -109,7 +176,23 @@ Deno.test("isClusterLocalHost: in-cluster names are local", () => {
     "http://[0:0:0:0:0:0:0:1]:8200",
   ];
   for (const a of local) {
-    assertEquals(isClusterLocalHost(h(a), DEFAULT), true, a);
+    assertEquals(isClusterLocalHost(h(a), CLUSTER_FIRST), true, a);
+  }
+});
+
+Deno.test("isClusterLocalHost: without cluster DNS, relative Service names are remote", () => {
+  // The node's search list would turn `vault` into `vault.corp.com`.
+  for (const a of ["http://vault:8200", "http://vault.vault.svc:8200"]) {
+    assertEquals(isClusterLocalHost(h(a), NODE_DNS), false, a);
+  }
+  // Fully qualified cluster names and loopback do not use the search list.
+  const independent = [
+    "http://vault.vault.svc.cluster.local:8200",
+    "http://localhost:8200",
+    "http://[::1]:8200",
+  ];
+  for (const a of independent) {
+    assertEquals(isClusterLocalHost(h(a), NODE_DNS), true, a);
   }
 });
 
@@ -135,15 +218,17 @@ Deno.test("isClusterLocalHost: remote names are remote", () => {
     "http://0.0.0.0",
   ];
   for (const a of remote) {
-    assertEquals(isClusterLocalHost(h(a), DEFAULT), false, a);
+    assertEquals(isClusterLocalHost(h(a), CLUSTER_FIRST), false, a);
   }
 });
 
 Deno.test("isClusterLocalHost: a custom domain counts only when trusted", () => {
   const host = h("http://vault.vault.svc.corp.internal:8200");
-  assertEquals(isClusterLocalHost(host, DEFAULT), false);
-  const trusted = new Set(["cluster.local", "corp.internal"]);
-  assertEquals(isClusterLocalHost(host, trusted), true);
+  assertEquals(isClusterLocalHost(host, CLUSTER_FIRST), false);
+  assertEquals(
+    isClusterLocalHost(host, clusterDnsFrom(KUBELET("corp.internal"))),
+    true,
+  );
 });
 
 // -- isDefaultTokenPath -----------------------------------------------------
@@ -170,13 +255,10 @@ Deno.test("isDefaultTokenPath: a symlink to the default token matches", async ()
     await Deno.writeTextFile(target, "jwt");
     const defaultPath = `${dir}/token`;
     // `ln`, not Deno.symlink: the latter needs unscoped read and write
-    // permission, and the test task grants only .test-tmp.
-    const ln = await new Deno.Command("ln", {
-      // Relative to the link's directory, as the kubelet writes it.
-      args: ["-s", "..2026_12_11/token", defaultPath],
-      clearEnv: true,
-      env: { PATH: Deno.env.get("PATH") ?? "" },
-    }).output();
+    // permission, and the test task grants only .test-tmp. The target is
+    // relative to the link's directory, as the kubelet writes it.
+    const ln = await command("ln", ["-s", "..2026_12_11/token", defaultPath])
+      .output();
     assertEquals(ln.success, true);
     await Deno.writeTextFile(`${dir}/other`, "jwt");
     assertEquals(isDefaultTokenPath(target, defaultPath), true);
