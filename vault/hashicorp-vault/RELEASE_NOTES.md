@@ -38,6 +38,13 @@ replayed against the Kubernetes API. Relative names such as `http://vault:8200`
 warn too, because the resolver can send them outside the cluster; use `https` or
 a projected token to avoid both the risk and the warning.
 
+**Changed:** Redirects are no longer followed blindly. Previously `fetch`
+followed any redirect and resent the `X-Vault-Token` header and the request
+body, to plain `http` included. Now up to three redirects are followed with the
+same method and body (so HA standby redirects keep working), a redirect from
+`https` to `http` is refused, and a Kubernetes or JWT login redirected to
+another host over plain `http` is refused.
+
 **Changed:** The config `token` field is marked sensitive in the schema. swamp
 does not yet act on this for vault configs (a literal token is still stored as
 given), so leaving `token` unset and using `vault login` remains the advice.

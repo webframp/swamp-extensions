@@ -2667,34 +2667,37 @@ Deno.test("plain-http warning: other spellings of the default token path warn", 
   assertEquals(warnings.length, spellings.length);
 });
 
-Deno.test("plain-http warning: no warning for https, loopback, or a projected token", () => {
-  const cases: Record<string, unknown>[] = [
-    { address: "https://vault.example.com", tokenPath: undefined },
-    // Cluster names count as local only when the pod's resolv.conf shows
-    // cluster DNS, and the test task cannot read /etc/resolv.conf, so they
-    // are covered in _lib/cluster_dns_test.ts. Loopback never depends on it.
-    { address: "http://127.0.0.1:8200", tokenPath: undefined },
-    { address: "http://2130706433:8200", tokenPath: undefined }, // 127.0.0.1
-    { address: "http://[::1]:8200", tokenPath: undefined },
-    { address: "http://localhost:8200", tokenPath: undefined },
-    {
-      address: `http://remote-${crypto.randomUUID()}.example.com`,
-      tokenPath: "/var/run/secrets/vault/token",
-    },
-  ];
-  const warnings = captureWarnings(() => {
-    for (const c of cases) {
-      vault.createProvider("nw", {
-        address: c.address,
-        auth: {
-          method: "jwt",
-          role: "r",
-          ...(c.tokenPath ? { tokenPath: c.tokenPath } : {}),
-        },
-      });
-    }
+Deno.test("plain-http warning: no warning for https, loopback, or a projected token", async () => {
+  await withEnv(NO_PROXY_ENV, () => {
+    const cases: Record<string, unknown>[] = [
+      { address: "https://vault.example.com", tokenPath: undefined },
+      // Cluster names count as local only when the pod's resolv.conf shows
+      // cluster DNS, and the test task cannot read /etc/resolv.conf, so they
+      // are covered in _lib/cluster_dns_test.ts. Loopback never depends on it.
+      { address: "http://127.0.0.1:8200", tokenPath: undefined },
+      { address: "http://2130706433:8200", tokenPath: undefined }, // 127.0.0.1
+      { address: "http://[::1]:8200", tokenPath: undefined },
+      { address: "http://localhost:8200", tokenPath: undefined },
+      {
+        address: `http://remote-${crypto.randomUUID()}.example.com`,
+        tokenPath: "/var/run/secrets/vault/token",
+      },
+    ];
+    const warnings = captureWarnings(() => {
+      for (const c of cases) {
+        vault.createProvider("nw", {
+          address: c.address,
+          auth: {
+            method: "jwt",
+            role: "r",
+            ...(c.tokenPath ? { tokenPath: c.tokenPath } : {}),
+          },
+        });
+      }
+    });
+    assertEquals(warnings, []);
+    return Promise.resolve();
   });
-  assertEquals(warnings, []);
 });
 
 // `auto` inside a pod reaches the warning through the same line as
@@ -2727,4 +2730,243 @@ Deno.test("config schema: the token field is marked sensitive", () => {
     properties: Record<string, { sensitive?: boolean }>;
   };
   assertEquals(schema.properties.token.sensitive, true);
+});
+
+// -- Redirects --------------------------------------------------------------
+
+/** A server that answers every request with a redirect to `to(req)`. */
+function startRedirector(
+  to: (url: URL) => string,
+  status = 307,
+): { url: string; server: Deno.HttpServer; hits: () => number } {
+  let hits = 0;
+  const server = Deno.serve({ port: 0, onListen() {} }, (req) => {
+    hits++;
+    return new Response(null, {
+      status,
+      headers: { Location: to(new URL(req.url)) },
+    });
+  });
+  return {
+    url: `http://localhost:${(server.addr as Deno.NetAddr).port}`,
+    server,
+    hits: () => hits,
+  };
+}
+
+Deno.test({
+  name: "redirects: a standby's 307 is followed with method, token and body",
+  sanitizeResources: false,
+  fn: async () => {
+    const active = startLoginServer();
+    const standby = startRedirector((u) =>
+      `${active.url}${u.pathname}${u.search}`
+    );
+    try {
+      const provider = vault.createProvider("ha", {
+        address: standby.url,
+        token: "static-token",
+      });
+      assertEquals(await provider.get("k"), "the-secret");
+      await provider.put("k", "v");
+      assertEquals(active.data.map((d) => [d.method, d.token]), [
+        ["GET", "static-token"],
+        ["POST", "static-token"],
+      ]);
+      assertEquals(JSON.parse(active.data[1].body), { data: { value: "v" } });
+      assertEquals(standby.hits(), 2);
+    } finally {
+      await standby.server.shutdown();
+      await active.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: more than three are refused",
+  sanitizeResources: false,
+  fn: async () => {
+    const loop = startRedirector((u) => u.href);
+    try {
+      const provider = vault.createProvider("loop", {
+        address: loop.url,
+        token: "t",
+      });
+      await assertRejects(
+        () => provider.get("k"),
+        Error,
+        "more than 3 redirects",
+      );
+      assertEquals(loop.hits(), 4);
+    } finally {
+      await loop.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: a non-http location is refused",
+  sanitizeResources: false,
+  fn: async () => {
+    const r = startRedirector(() => "file:///etc/passwd");
+    try {
+      const provider = vault.createProvider("file", {
+        address: r.url,
+        token: "t",
+      });
+      await assertRejects(
+        () => provider.get("k"),
+        Error,
+        "redirect to a file:",
+      );
+    } finally {
+      await r.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: login is refused when sent to another host over plain http",
+  sanitizeResources: false,
+  fn: async () => {
+    const elsewhere = startLoginServer();
+    // 127.0.0.1 is a different origin from localhost.
+    const port = new URL(elsewhere.url).port;
+    const r = startRedirector((u) => `http://127.0.0.1:${port}${u.pathname}`);
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "JWT-REDIRECT-CANARY");
+      const provider = vault.createProvider("lr", k8sConfig(r.url, tokenPath));
+      const err = await assertRejects(() => provider.get("k"), Error);
+      assertEquals(err.message.includes("over plain http"), true);
+      assertEquals(err.message.includes("JWT-REDIRECT-CANARY"), false);
+      assertEquals(elsewhere.logins.length, 0);
+    } finally {
+      await r.server.shutdown();
+      await elsewhere.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: login follows a redirect within the same origin",
+  sanitizeResources: false,
+  fn: async () => {
+    // One server: the first login path redirects to a second path on itself.
+    let logins = 0;
+    const server = Deno.serve({ port: 0, onListen() {} }, (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === "/v1/auth/kubernetes/login") {
+        return new Response(null, {
+          status: 307,
+          headers: { Location: "/v1/auth/kubernetes/login-active" },
+        });
+      }
+      if (path === "/v1/auth/kubernetes/login-active") {
+        logins++;
+        return Response.json({
+          auth: { client_token: "same-origin", lease_duration: LEASE_SECONDS },
+        });
+      }
+      return Response.json({ data: { data: { value: "v" } } });
+    });
+    const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "jwt-same");
+      const provider = vault.createProvider("so", k8sConfig(url, tokenPath));
+      assertEquals(await provider.get("k"), "v");
+      assertEquals(logins, 1);
+    } finally {
+      await server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: https to plain http is refused, for data and login",
+  sanitizeResources: false,
+  fn: async () => {
+    const dir = await makeTestDir();
+    const plain = startLoginServer();
+    let server: Deno.HttpServer | undefined;
+    try {
+      await generateCerts(dir);
+      server = Deno.serve({
+        port: 0,
+        onListen() {},
+        cert: await Deno.readTextFile(`${dir}/leaf.pem`),
+        key: await Deno.readTextFile(`${dir}/leaf.key`),
+      }, (req) =>
+        new Response(null, {
+          status: 307,
+          headers: { Location: `${plain.url}${new URL(req.url).pathname}` },
+        }));
+      const url = `https://localhost:${(server.addr as Deno.NetAddr).port}`;
+      const tokenPath = await writeJwt(dir, "jwt-downgrade");
+
+      const data = vault.createProvider("dg", {
+        address: url,
+        token: "TOKEN-DOWNGRADE-CANARY",
+        caCertPath: `${dir}/ca.pem`,
+      });
+      await assertRejects(
+        () => data.get("k"),
+        Error,
+        "redirected to plain http",
+      );
+
+      const login = vault.createProvider("dgl", {
+        ...k8sConfig(url, tokenPath),
+        caCertPath: `${dir}/ca.pem`,
+      });
+      await assertRejects(
+        () => login.get("k"),
+        Error,
+        "redirected to plain http",
+      );
+
+      assertEquals(plain.data.length + plain.logins.length, 0);
+    } finally {
+      await server?.shutdown();
+      await plain.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+// -- Proxy ------------------------------------------------------------------
+
+/** Every proxy variable unset, so a runner's own proxy cannot change a result. */
+const NO_PROXY_ENV = {
+  HTTP_PROXY: undefined,
+  http_proxy: undefined,
+  ALL_PROXY: undefined,
+  all_proxy: undefined,
+};
+
+Deno.test("plain-http warning: a proxy variable makes even loopback warn", async () => {
+  const variables = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
+  for (const [i, variable] of variables.entries()) {
+    await withEnv(
+      { ...NO_PROXY_ENV, [variable]: "http://proxy.example.com:3128" },
+      () => {
+        const warnings = captureWarnings(() => {
+          vault.createProvider("px", {
+            // Unique per variable: the warning is deduplicated per address.
+            address: `http://127.0.0.${200 + i}:8200`,
+            auth: { method: "jwt", role: "r" },
+          });
+        });
+        assertEquals(warnings.length, 1, variable);
+        assertEquals(
+          warnings[0].includes(`through the proxy in ${variable}`),
+          true,
+        );
+        return Promise.resolve();
+      },
+    );
+  }
 });

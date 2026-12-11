@@ -236,28 +236,80 @@ function encodeKeyPath(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/");
 }
 
+/** Most redirects a request follows, e.g. a standby sending it to the active node. */
+const MAX_REDIRECTS = 3;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 /**
  * Wraps `fetch` so a network-level failure (DNS, connection refused, TLS,
  * timeout) is reported with which Vault operation and key were involved,
  * instead of a bare, context-free fetch error. HTTP-level errors (non-2xx
  * responses) are handled separately by `handleResponse`.
+ *
+ * Redirects are followed here rather than by `fetch`, which would resend the
+ * body and the `X-Vault-Token` header anywhere, over plain HTTP included. A
+ * Vault standby answers 307 with the active node's address, so redirects are
+ * followed, up to {@link MAX_REDIRECTS}, with the same method, headers and
+ * body. A redirect from https to http is refused. `checkRedirect` lets a
+ * caller refuse or warn about a hop before anything is sent to it.
  */
 async function vaultFetch(
   url: string,
   init: VaultRequestInit,
   operation: string,
   key?: string,
+  checkRedirect?: (from: URL, to: URL) => void,
 ): Promise<Response> {
-  try {
-    return await fetch(url, init);
-  } catch (cause) {
-    const reason = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(
-      `Vault ${operation} request failed${
-        key ? ` (key: ${key})` : ""
-      }: could not reach ${url}: ${reason}`,
-      { cause },
-    );
+  const context = key ? ` (key: ${key})` : "";
+  let current = new URL(url);
+  for (let hop = 0;; hop++) {
+    let response: Response;
+    try {
+      response = await fetch(current, { ...init, redirect: "manual" });
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(
+        `Vault ${operation} request failed${context}: could not reach ` +
+          `${current.origin}${current.pathname}: ${reason}`,
+        { cause },
+      );
+    }
+    const location = response.headers.get("location");
+    if (!REDIRECT_STATUSES.has(response.status) || location === null) {
+      return response;
+    }
+    await response.body?.cancel();
+    if (hop >= MAX_REDIRECTS) {
+      throw new Error(
+        `Vault ${operation} request failed${context}: more than ` +
+          `${MAX_REDIRECTS} redirects`,
+      );
+    }
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      throw new Error(
+        `Vault ${operation} request failed${context}: redirect to an ` +
+          "invalid location",
+      );
+    }
+    if (next.protocol !== "https:" && next.protocol !== "http:") {
+      throw new Error(
+        `Vault ${operation} request failed${context}: redirect to a ` +
+          `${next.protocol} URL`,
+      );
+    }
+    if (current.protocol === "https:" && next.protocol === "http:") {
+      throw new Error(
+        `Vault ${operation} request refused${context}: ${current.origin} ` +
+          `redirected to plain http at ${next.origin}; the request carries ` +
+          "credentials, so it is not sent there",
+      );
+    }
+    checkRedirect?.(current, next);
+    current = next;
   }
 }
 
@@ -505,6 +557,19 @@ async function login(
         signal: AbortSignal.timeout(opts.timeoutMs),
       },
       "login",
+      undefined,
+      (from, to) => {
+        // The JWT is a cluster credential: never send it in cleartext to a
+        // host the configured address did not name. What is left, an https
+        // hop or one to the same origin, was already covered by the
+        // plain-http warning for the configured address.
+        if (to.protocol === "http:" && to.origin !== from.origin) {
+          throw new Error(
+            `Vault login request refused: ${from.origin} redirected to ` +
+              `${to.origin} over plain http`,
+          );
+        }
+      },
     );
     body = await response.text();
   } catch (err) {
@@ -697,17 +762,25 @@ function warnOnPlainHttpDefaultToken(baseUrl: string, tokenPath: string): void {
   const url = new URL(baseUrl);
   if (url.protocol !== "http:") return;
   if (!isDefaultTokenPath(tokenPath)) return;
-  if (isClusterLocalHost(url.hostname, clusterDns())) return;
+  // fetch sends plain-http requests through these, loopback included, so a
+  // local-looking host says nothing about where the token goes. NO_PROXY is
+  // deliberately not interpreted: a matching mistake would hide the warning.
+  const proxy = PROXY_VARIABLES.find((v) => (Deno.env.get(v) ?? "") !== "");
+  if (!proxy && isClusterLocalHost(url.hostname, clusterDns())) return;
   if (plainHttpWarned.has(baseUrl)) return;
   plainHttpWarned.add(baseUrl);
+  const via = proxy ? ` through the proxy in ${proxy}` : "";
   console.warn(
     `@webframp/hashicorp-vault: sending the pod's default service-account ` +
-      `token to ${url.host} over plain http. Its audience is the Kubernetes ` +
-      "API server, so anyone who can read this traffic can replay it against " +
-      "the cluster. Use an https address, and point auth.tokenPath at a " +
-      'projected token with audience "vault".',
+      `token to ${url.host} over plain http${via}. Its audience is the ` +
+      "Kubernetes API server, so anyone who can read this traffic can replay " +
+      "it against the cluster. Use an https address, and point " +
+      'auth.tokenPath at a projected token with audience "vault".',
   );
 }
+
+/** Environment variables Deno's fetch takes a proxy for http:// URLs from. */
+const PROXY_VARIABLES = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 
 /** True when this process looks like it runs in a pod with a readable SA token. */
 function inKubernetesPod(tokenPath: string): boolean {

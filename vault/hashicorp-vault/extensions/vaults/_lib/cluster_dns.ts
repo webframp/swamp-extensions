@@ -29,19 +29,28 @@ function isMultiLabelName(name: string): boolean {
 }
 
 /**
- * True when `address` is a private, link-local or loopback IP: where a
- * cluster's DNS Service or a node-local DNS cache lives. A public resolver
- * such as 8.8.8.8 does not answer cluster names.
+ * True when `address` is a private (10/8, 172.16/12, 192.168/16, fc00::/7),
+ * link-local (169.254/16, fe80::/10) or loopback IP: where a cluster's DNS
+ * Service or a node-local DNS cache lives. A public resolver such as 8.8.8.8
+ * does not answer cluster names.
  */
 export function isPrivateNameserver(address: string): boolean {
-  const v4 = address.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
+  // Plain decimal octets only. glibc parses nameservers with inet_aton, which
+  // reads a leading zero as octal (`010.0.0.10` is 8.0.0.10), so any other
+  // spelling is treated as not private.
+  const octet = "(0|[1-9]\\d{0,2})";
+  const v4 = address.match(
+    new RegExp(`^${octet}\\.${octet}\\.${octet}\\.${octet}$`),
+  );
+  if (/^[\d.]+$/.test(address)) {
+    if (!v4) return false;
+    const octets = v4.slice(1, 5).map(Number);
+    if (octets.some((o) => o > 255)) return false;
+    const [a, b] = octets;
     return a === 10 || a === 127 ||
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) ||
-      (a === 169 && b === 254) ||
-      (a === 100 && b >= 64 && b <= 127); // shared address space (RFC 6598)
+      (a === 169 && b === 254);
   }
   const v6 = address.toLowerCase().replace(/%.*$/, "");
   if (!v6.includes(":")) return false;
@@ -98,8 +107,9 @@ export function clusterDnsFrom(
     if (keyword === "search") entries = values;
     else if (keyword === "domain") entries = [values[0]];
   }
-  if (localDomain !== undefined && localDomain.trim() !== "") {
-    entries = localDomain.trim().split(/\s+/);
+  // A set LOCALDOMAIN replaces the file's list, even when blank, as in glibc.
+  if (localDomain !== undefined) {
+    entries = localDomain.trim().split(/\s+/).filter((e) => e !== "");
   }
   entries = entries.map((e) => e.toLowerCase().replace(/\.$/, ""));
 
@@ -167,10 +177,14 @@ export function isClusterLocalHost(
   dns: ClusterDns,
 ): boolean {
   if (hostname.startsWith("[")) return hostname === "[::1]";
+  // `localhost` resolves from /etc/hosts. `localhost.` does not match there and
+  // becomes a DNS query, which can be forwarded upstream, so it is remote.
+  if (hostname === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(hostname)) {
+    return true;
+  }
   const absolute = hostname.endsWith(".");
   const host = absolute ? hostname.slice(0, -1) : hostname;
   if (host.split(".").some((l) => l === "")) return false;
-  if (host === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(host)) return true;
   return absolute && dns.domain !== undefined &&
     host.endsWith(`.${dns.domain}`);
 }

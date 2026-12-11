@@ -98,7 +98,7 @@ Deno.test("clusterDnsFrom: the effective search list follows glibc", () => {
   assertEquals(clusterDnsFrom(`${kube}\nsearch  \n`), { domain: "a.lan" }); // empty skipped
   assertEquals(clusterDnsFrom(`${kube}\ndomain corp.com\n`), {}); // domain replaces
   assertEquals(clusterDnsFrom(kube, "corp.com"), {}); // LOCALDOMAIN replaces
-  assertEquals(clusterDnsFrom(kube, "  "), { domain: "a.lan" });
+  assertEquals(clusterDnsFrom(kube, "  "), {}); // blank LOCALDOMAIN empties it
 });
 
 Deno.test("clusterDnsFrom: a public or missing nameserver proves nothing", () => {
@@ -116,8 +116,8 @@ Deno.test("isPrivateNameserver: private, link-local and loopback only", () => {
     "172.31.255.1",
     "192.168.1.1",
     "169.254.20.10",
-    "100.64.0.10",
     "127.0.0.53",
+    "10.0.0.0",
     "::1",
     "fd00:10:96::a",
     "fc00::1",
@@ -127,7 +127,14 @@ Deno.test("isPrivateNameserver: private, link-local and loopback only", () => {
   const pub = [
     "8.8.8.8",
     "172.32.0.1",
-    "100.128.0.1",
+    "100.64.0.10", // shared address space, e.g. Tailscale's resolver
+    "100.100.100.100",
+    "010.0.0.10", // inet_aton: octal, so 8.0.0.10
+    "0127.0.0.1", // 87.0.0.1
+    "0172.16.0.1",
+    "10.0.0.256",
+    "10.0.10",
+    "0x0a.0.0.10",
     "2001:4860:4860::8888",
     "dns.example.com",
   ];
@@ -202,7 +209,6 @@ Deno.test("isClusterLocalHost: loopback, and absolute names under the proven dom
     "http://vault.vault.svc.cluster.local.:8200",
     "http://x.cluster.local.:8200",
     "http://localhost:8200",
-    "http://localhost.:8200",
     "http://127.0.0.1:8200",
     "http://2130706433:8200",
     "http://[::1]:8200",
@@ -255,6 +261,7 @@ Deno.test("isClusterLocalHost: cluster.local is not trusted in a cluster with an
 Deno.test("isClusterLocalHost: remote names are remote", () => {
   const remote = [
     "http://vault.example.com.",
+    "http://localhost.", // skips /etc/hosts, so it is a DNS query
     "http://vault.",
     "http://vault.vault.svc.",
     "http://cluster.local.", // the domain itself is not a name under it

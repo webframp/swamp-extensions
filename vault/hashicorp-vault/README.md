@@ -195,8 +195,11 @@ spec:
 Use an `https://` address. Over plain HTTP the token crosses the network in
 cleartext. When the default token path is sent over `http://` to a host outside
 the cluster, the provider prints a warning to stderr, once per address. A host
-counts as local only when it is `localhost`, a `127.x.x.x` address, `[::1]`, or
-an absolute name (with a trailing dot) under the pod's cluster domain, such as
+counts as local only when no proxy variable (`HTTP_PROXY`, `http_proxy`,
+`ALL_PROXY`, `all_proxy`) is set, since `fetch` sends plain-http requests
+through it, loopback included, and `NO_PROXY` is not interpreted. Then it counts
+as local when it is `localhost`, a `127.x.x.x` address, `[::1]`, or an absolute
+name (with a trailing dot) under the pod's cluster domain, such as
 `http://vault.vault.svc.cluster.local.:8200`. Every relative name warns, `vault`
 and `vault.vault.svc.cluster.local` included: with the kubelet's `ndots:5`,
 glibc tries each search suffix first, the node's domains among them
@@ -281,6 +284,13 @@ The provider communicates with the Vault HTTP API. For KV v2 engines it uses the
 `/v1/<mount>/data/<key>` and `/v1/<mount>/metadata/<key>` paths; for KV v1 it
 uses `/v1/<mount>/<key>` directly. Secrets with a single `value` field are
 returned as plain strings; multi-field secrets are returned as JSON.
+
+Redirects are followed by the provider, not by `fetch`, because every request
+carries a credential. A Vault standby that answers 307 with the active node's
+address keeps working: up to three redirects are followed with the same method,
+headers and body. A redirect from `https` to `http` is refused, and so is a
+Kubernetes or JWT login redirected to another host over plain `http`. More than
+three redirects, or one to a non-HTTP URL, is an error.
 
 ## Observability
 
