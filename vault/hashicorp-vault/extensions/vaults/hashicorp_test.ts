@@ -1968,7 +1968,7 @@ Deno.test("address: an invalid VAULT_ADDR is rejected", async () => {
     assertThrows(
       () => vault.createProvider("bad", { token: "t" }),
       Error,
-      "VAULT_ADDR is not a valid URL",
+      "VAULT_ADDR is not a valid http:// or https:// URL",
     );
     return Promise.resolve();
   });
@@ -2969,4 +2969,79 @@ Deno.test("plain-http warning: a proxy variable makes even loopback warn", async
       },
     );
   }
+});
+
+Deno.test("address: a non-http scheme is rejected, in config and VAULT_ADDR", async () => {
+  // `vault.internal:8200` parses as a URL with the scheme "vault.internal:".
+  for (const address of ["vault.internal:8200", "ftp://vault.example.com"]) {
+    assertEquals(
+      vault.configSchema.safeParse({ address, token: "t" }).success,
+      false,
+      address,
+    );
+  }
+  await withEnv({ VAULT_ADDR: "vault.internal:8200" }, () => {
+    assertThrows(
+      () => vault.createProvider("bad", { token: "t" }),
+      Error,
+      "not a valid http:// or https:// URL",
+    );
+    return Promise.resolve();
+  });
+});
+
+Deno.test({
+  name:
+    "redirects: 301, 302 and 303 are not followed, so a write is never replayed elsewhere",
+  sanitizeResources: false,
+  fn: async () => {
+    const target = startLoginServer();
+    try {
+      for (const status of [301, 302, 303]) {
+        const r = startRedirector(
+          () => `${target.url}/v1/secret/data/k`,
+          status,
+        );
+        try {
+          const provider = vault.createProvider("r3", {
+            address: r.url,
+            token: "t",
+          });
+          await assertRejects(
+            () => provider.put("k", "secret-body"),
+            Error,
+            `Vault put failed: ${status}`,
+          );
+        } finally {
+          await r.server.shutdown();
+        }
+      }
+      assertEquals(target.data.length, 0);
+    } finally {
+      await target.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redirects: on a plain-http address, a data request follows a redirect to another plain-http host",
+  sanitizeResources: false,
+  fn: async () => {
+    // Pinned, documented behaviour: only https protects the token in transit.
+    const other = startLoginServer();
+    const port = new URL(other.url).port;
+    const r = startRedirector((u) => `http://127.0.0.1:${port}${u.pathname}`);
+    try {
+      const provider = vault.createProvider("ph", {
+        address: r.url,
+        token: "static-token",
+      });
+      assertEquals(await provider.get("k"), "the-secret");
+      assertEquals(other.data[0].token, "static-token");
+    } finally {
+      await r.server.shutdown();
+      await other.server.shutdown();
+    }
+  },
 });

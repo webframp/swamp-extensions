@@ -39,11 +39,16 @@ warn too, because the resolver can send them outside the cluster; use `https` or
 a projected token to avoid both the risk and the warning.
 
 **Changed:** Redirects are no longer followed blindly. Previously `fetch`
-followed any redirect and resent the `X-Vault-Token` header and the request
-body, to plain `http` included. Now up to three redirects are followed with the
-same method and body (so HA standby redirects keep working), a redirect from
-`https` to `http` is refused, and a Kubernetes or JWT login redirected to
-another host over plain `http` is refused.
+followed any redirect and resent the `X-Vault-Token` header, even from `https`
+to `http`. Now only 307 and 308 are followed, up to three, with the same method
+and body, so HA standby redirects keep working; 301, 302 and 303 are errors. A
+redirect from `https` to `http` is refused, and so is a Kubernetes or JWT login
+redirected to another host over plain `http`. On a plain-`http` address, data
+requests still follow redirects to other plain-`http` hosts with the token; use
+`https` to avoid that.
+
+**Changed:** A config `address` (or `VAULT_ADDR`) that is not `http://` or
+`https://` is rejected. `vault.internal:8200` used to pass as a URL.
 
 **Changed:** The config `token` field is marked sensitive in the schema. swamp
 does not yet act on this for vault configs (a literal token is still stored as

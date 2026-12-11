@@ -108,7 +108,9 @@ const AuthSchema = z.discriminatedUnion("method", [
 ]);
 
 const ConfigSchema = z.object({
-  address: z.string().url().optional().describe(
+  address: z.string().url().refine(isHttpUrl, {
+    message: "address must be an http:// or https:// URL",
+  }).optional().describe(
     "Vault server address (e.g., https://vault.example.com:8200). Falls back " +
       "to the VAULT_ADDR environment variable when unset.",
   ),
@@ -239,7 +241,12 @@ function encodeKeyPath(key: string): string {
 /** Most redirects a request follows, e.g. a standby sending it to the active node. */
 const MAX_REDIRECTS = 3;
 
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+/**
+ * Redirects that are followed: 307 and 308, which keep the method and body by
+ * definition and are what Vault sends. 301, 302 and 303 would turn a write
+ * into a GET under fetch's rules; they are returned as errors instead.
+ */
+const REDIRECT_STATUSES = new Set([307, 308]);
 
 /**
  * Wraps `fetch` so a network-level failure (DNS, connection refused, TLS,
@@ -249,9 +256,9 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  *
  * Redirects are followed here rather than by `fetch`, which would resend the
  * body and the `X-Vault-Token` header anywhere, over plain HTTP included. A
- * Vault standby answers 307 with the active node's address, so redirects are
- * followed, up to {@link MAX_REDIRECTS}, with the same method, headers and
- * body. A redirect from https to http is refused. `checkRedirect` lets a
+ * Vault standby answers 307 with the active node's address, so 307 and 308
+ * are followed, up to {@link MAX_REDIRECTS}, with the same method, headers and
+ * body, to any host. A redirect from https to http is refused. `checkRedirect` lets a
  * caller refuse or warn about a hop before anything is sent to it.
  */
 async function vaultFetch(
@@ -313,6 +320,16 @@ async function vaultFetch(
   }
 }
 
+/** True for an http:// or https:// URL. `vault.internal:8200` parses as a URL too. */
+function isHttpUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /** Resolves the server address from config, falling back to VAULT_ADDR. */
 function resolveAddress(configAddress: string | undefined): string {
   const address = configAddress ?? Deno.env.get("VAULT_ADDR");
@@ -323,9 +340,12 @@ function resolveAddress(configAddress: string | undefined): string {
     );
   }
   if (
-    configAddress === undefined && !z.string().url().safeParse(address).success
+    configAddress === undefined &&
+    (!z.string().url().safeParse(address).success || !isHttpUrl(address))
   ) {
-    throw new Error(`VAULT_ADDR is not a valid URL: "${address}"`);
+    throw new Error(
+      `VAULT_ADDR is not a valid http:// or https:// URL: "${address}"`,
+    );
   }
   return address.replace(/\/$/, "");
 }

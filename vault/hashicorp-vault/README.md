@@ -287,10 +287,18 @@ returned as plain strings; multi-field secrets are returned as JSON.
 
 Redirects are followed by the provider, not by `fetch`, because every request
 carries a credential. A Vault standby that answers 307 with the active node's
-address keeps working: up to three redirects are followed with the same method,
-headers and body. A redirect from `https` to `http` is refused, and so is a
-Kubernetes or JWT login redirected to another host over plain `http`. More than
-three redirects, or one to a non-HTTP URL, is an error.
+address keeps working: up to three 307 or 308 redirects are followed with the
+same method, headers and body, to any host. 301, 302 and 303 are reported as
+errors rather than followed. A redirect from `https` to `http` is refused, and
+so is a Kubernetes or JWT login redirected to another host over plain `http`.
+More than three redirects, or one to a non-HTTP URL, is an error.
+
+That leaves two places a credential can go that the configured address did not
+name. Over `https`, a redirect to another host is followed with the token, or
+the JWT for a login, so the hosts your trust store (or `caCertPath`) accepts are
+where it can go. Over plain `http`, a data request redirected to another
+plain-`http` host is followed with the token in cleartext. Use `https` to rule
+that out.
 
 ## Observability
 
