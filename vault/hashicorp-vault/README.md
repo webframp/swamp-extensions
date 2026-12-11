@@ -195,23 +195,24 @@ spec:
 Use an `https://` address. Over plain HTTP the token crosses the network in
 cleartext. When the default token path is sent over `http://` to a host outside
 the cluster, the provider prints a warning to stderr, once per address. A host
-counts as cluster-local when it is a fully qualified name under a cluster domain
-(`vault.vault.svc.cluster.local`), `localhost`, a `127.x.x.x` address or
-`[::1]`. When the pod uses cluster DNS, a bare Service name (`vault`) and
-`<service>.<namespace>.svc` count too; with `dnsPolicy: Default` or host
-networking the search list is the node's, which would turn `vault` into
-`vault.<node domain>`, so they warn. `cluster.local` is always a cluster domain.
-Another domain `D` counts only when the effective `search` list of the pod's
-`/etc/resolv.conf` (the last one, as glibc reads it) has both `svc.D` and `D`,
-as the kubelet writes them, and `D` has at least two labels. Everything else
-warns, including `service.namespace` short names such as `vault.vault`, any
-other IPv6 address, a name like `vault.prod.svc.example.com` whose domain the
-pod does not use, a name with an empty label, and a short name written with a
-trailing dot, such as `vault.` or `vault.vault.svc.`, which skips the search
-list. A bare name such as `vault` is assumed to be a Service, even though a
-public TLD looks the same. The default token path is recognized as written,
-through `/run/...`, through the kubelet's `..data` directory, and, when both
-files exist, through any symlink that resolves to it.
+counts as local when it is `localhost`, a `127.x.x.x` address or `[::1]`. Other
+names count only when the pod resolves through cluster DNS, which the provider
+reads from `/etc/resolv.conf`: the effective search list (the last `search` or
+`domain` line, or `LOCALDOMAIN`, as glibc reads them) must start with the
+kubelet's `<namespace>.svc.D svc.D` entries. Then a fully qualified name under a
+cluster domain (`vault.vault.svc.cluster.local`) is local. A bare Service name
+(`vault`) or `<service>.<namespace>.svc` is local only when every search entry
+is under a cluster domain: when the node's search domains follow the kubelet's,
+a missing Service `vault` falls through to `vault.<node domain>`, so it warns.
+`cluster.local` is always a cluster domain; another domain `D` counts when the
+search list has both `svc.D` and `D` and `D` has at least two labels. With
+`dnsPolicy: Default` or host networking, only loopback is local. Everything else
+warns, including `vault.vault`, any other IPv6 address, a name like
+`vault.prod.svc.example.com` whose domain the pod does not use, a name with an
+empty label, and a short name written with a trailing dot, such as `vault.` or
+`vault.vault.svc.`, which skips the search list. The default token path is
+recognized as written, through `/run/...`, through the kubelet's `..data`
+directory, and, when both files exist, through any symlink that resolves to it.
 
 ### Token lifecycle
 

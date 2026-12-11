@@ -2667,18 +2667,12 @@ Deno.test("plain-http warning: other spellings of the default token path warn", 
   assertEquals(warnings.length, spellings.length);
 });
 
-Deno.test("plain-http warning: no warning for https, cluster-local hosts, or a projected token", () => {
+Deno.test("plain-http warning: no warning for https, loopback, or a projected token", () => {
   const cases: Record<string, unknown>[] = [
     { address: "https://vault.example.com", tokenPath: undefined },
-    {
-      address: "http://vault.vault.svc.cluster.local:8200",
-      tokenPath: undefined,
-    },
-    // Fully qualified names under cluster.local. Bare and `<svc>.<ns>.svc`
-    // names count only with cluster DNS, and a custom domain only when
-    // /etc/resolv.conf names it; the test task cannot read that file, so both
-    // are covered in _lib/cluster_dns_test.ts.
-    { address: "http://vault.team.cluster.local:8200", tokenPath: undefined },
+    // Cluster names count as local only when the pod's resolv.conf shows
+    // cluster DNS, and the test task cannot read /etc/resolv.conf, so they
+    // are covered in _lib/cluster_dns_test.ts. Loopback never depends on it.
     { address: "http://127.0.0.1:8200", tokenPath: undefined },
     { address: "http://2130706433:8200", tokenPath: undefined }, // 127.0.0.1
     { address: "http://[::1]:8200", tokenPath: undefined },

@@ -12,16 +12,24 @@ import {
 /** Hostname as the URL parser produces it. */
 const h = (address: string) => new URL(address).hostname;
 
-/** A pod using cluster DNS with the default domain. */
+/** A pod using cluster DNS with only the kubelet's search entries. */
 const CLUSTER_FIRST: ClusterDns = {
   domains: new Set(["cluster.local"]),
   clusterFirst: true,
+  searchConfined: true,
+};
+
+/** A pod using cluster DNS whose search list also has the node's domains. */
+const CLUSTER_FIRST_NODE_SEARCH: ClusterDns = {
+  ...CLUSTER_FIRST,
+  searchConfined: false,
 };
 
 /** A pod whose resolv.conf is the node's (dnsPolicy: Default, hostNetwork). */
 const NODE_DNS: ClusterDns = {
   domains: new Set(["cluster.local"]),
   clusterFirst: false,
+  searchConfined: false,
 };
 
 /** The search line the kubelet writes for namespace `ns`. */
@@ -55,7 +63,30 @@ Deno.test("clusterDnsFrom: a kubelet search line trusts its domain and proves cl
   const dns = clusterDnsFrom(conf);
   assertEquals([...dns.domains].sort(), ["cluster.local", "corp.internal"]);
   assertEquals(dns.clusterFirst, true);
-  assertEquals(clusterDnsFrom(KUBELET("cluster.local")).clusterFirst, true);
+  // example.com is a node search domain appended after the kubelet's.
+  assertEquals(dns.searchConfined, false);
+  const plain = clusterDnsFrom(KUBELET("cluster.local"));
+  assertEquals(plain.clusterFirst, true);
+  assertEquals(plain.searchConfined, true);
+});
+
+Deno.test("clusterDnsFrom: svc.D alone does not prove cluster DNS", () => {
+  // Without <namespace>.svc.D a bare name never reaches a Service.
+  for (const conf of ["search svc.cluster.local", "domain svc.cluster.local"]) {
+    assertEquals(clusterDnsFrom(conf).clusterFirst, false, conf);
+  }
+});
+
+Deno.test("clusterDnsFrom: an indented keyword is ignored, as in glibc", () => {
+  const conf = `search corp.com\n  ${KUBELET("cluster.local")}\n`;
+  assertEquals(clusterDnsFrom(conf).clusterFirst, false);
+});
+
+Deno.test("clusterDnsFrom: LOCALDOMAIN replaces the search list", () => {
+  const conf = `${KUBELET("cluster.local")}\n`;
+  assertEquals(clusterDnsFrom(conf, "corp.com").clusterFirst, false);
+  assertEquals(clusterDnsFrom(conf, "  ").clusterFirst, true);
+  assertEquals(clusterDnsFrom(conf, undefined).clusterFirst, true);
 });
 
 Deno.test("clusterDnsFrom: tabs, case and trailing dots parse", () => {
@@ -137,15 +168,23 @@ Deno.test("clusterDns: a FIFO is not read", async () => {
   let writer: Deno.ChildProcess | undefined;
   try {
     assertEquals((await command("mkfifo", [fifo]).output()).success, true);
-    // Without the regular-file check, the synchronous read blocks until this
-    // writer appears a second later, then trusts what it wrote. With the
-    // check, nothing is read and the writer is killed before it opens.
-    writer = command("sh", [
-      "-c",
-      `sleep 1; printf '${KUBELET("fifo.lan")}\\n' > "${fifo}"`,
-    ]).spawn();
+    // `dd` waits to open the FIFO for writing, with the content already in its
+    // stdin. Without the regular-file check, the synchronous read opens the
+    // FIFO, dd writes, and the content is trusted. With the check, nothing
+    // opens it and dd is killed still waiting.
+    writer = new Deno.Command("dd", {
+      args: [`of=${fifo}`],
+      clearEnv: true,
+      env: { PATH: Deno.env.get("PATH") ?? "" },
+      stdin: "piped",
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+    const stdin = writer.stdin.getWriter();
+    await stdin.write(new TextEncoder().encode(`${KUBELET("fifo.lan")}\n`));
+    await stdin.close();
     const dns = clusterDns(fifo);
-    assertEquals([...dns.domains], ["cluster.local"]);
+    assertEquals(dns.domains.has("fifo.lan"), false);
     assertEquals(dns.clusterFirst, false);
   } finally {
     try {
@@ -180,20 +219,34 @@ Deno.test("isClusterLocalHost: in-cluster names are local with cluster DNS", () 
   }
 });
 
-Deno.test("isClusterLocalHost: without cluster DNS, relative Service names are remote", () => {
-  // The node's search list would turn `vault` into `vault.corp.com`.
-  for (const a of ["http://vault:8200", "http://vault.vault.svc:8200"]) {
+Deno.test("isClusterLocalHost: without cluster DNS, only loopback is local", () => {
+  // The node's resolver answers every name, cluster.local included, and its
+  // search list would turn `vault` into `vault.corp.com`.
+  const remote = [
+    "http://vault:8200",
+    "http://vault.vault.svc:8200",
+    "http://vault.vault.svc.cluster.local:8200",
+  ];
+  for (const a of remote) {
     assertEquals(isClusterLocalHost(h(a), NODE_DNS), false, a);
   }
-  // Fully qualified cluster names and loopback do not use the search list.
-  const independent = [
-    "http://vault.vault.svc.cluster.local:8200",
-    "http://localhost:8200",
-    "http://[::1]:8200",
-  ];
-  for (const a of independent) {
+  for (const a of ["http://localhost:8200", "http://[::1]:8200"]) {
     assertEquals(isClusterLocalHost(h(a), NODE_DNS), true, a);
   }
+});
+
+Deno.test("isClusterLocalHost: node search domains after the kubelet's make relative names remote", () => {
+  // A missing Service `vault` would fall through to vault.corp.example.com.
+  const dns = clusterDnsFrom(`${KUBELET("cluster.local")} corp.example.com`);
+  assertEquals(dns, CLUSTER_FIRST_NODE_SEARCH);
+  for (const a of ["http://vault:8200", "http://vault.vault.svc:8200"]) {
+    assertEquals(isClusterLocalHost(h(a), dns), false, a);
+  }
+  // A fully qualified cluster name does not use the search list.
+  assertEquals(
+    isClusterLocalHost(h("http://vault.vault.svc.cluster.local:8200"), dns),
+    true,
+  );
 });
 
 Deno.test("isClusterLocalHost: remote names are remote", () => {
