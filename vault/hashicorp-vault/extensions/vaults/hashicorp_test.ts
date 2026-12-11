@@ -3010,7 +3010,7 @@ Deno.test({
           await assertRejects(
             () => provider.put("k", "secret-body"),
             Error,
-            `Vault put failed: ${status}`,
+            `${status} redirect to ${target.url} not followed`,
           );
         } finally {
           await r.server.shutdown();
@@ -3025,7 +3025,7 @@ Deno.test({
 
 Deno.test({
   name:
-    "redirects: on a plain-http address, a data request follows a redirect to another plain-http host",
+    "redirects: on a plain-http address, a data request follows a redirect to another plain-http origin",
   sanitizeResources: false,
   fn: async () => {
     // Pinned, documented behaviour: only https protects the token in transit.
@@ -3042,6 +3042,41 @@ Deno.test({
     } finally {
       await r.server.shutdown();
       await other.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: a 302 on login or list is reported, without the JWT",
+  sanitizeResources: false,
+  fn: async () => {
+    const r = startRedirector(
+      () => "https://vault.example.com/elsewhere?secret=LOCATION-QUERY",
+      302,
+    );
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "JWT-302-CANARY");
+      const login = vault.createProvider("l302", k8sConfig(r.url, tokenPath));
+      const err = await assertRejects(() => login.get("k"), Error);
+      assertEquals(
+        err.message.includes(
+          "302 redirect to https://vault.example.com not followed",
+        ),
+        true,
+      );
+      assertEquals(err.message.includes("JWT-302-CANARY"), false);
+      assertEquals(err.message.includes("LOCATION-QUERY"), false);
+
+      // A list must report the redirect, not treat it as an empty listing.
+      const data = vault.createProvider("d302", {
+        address: r.url,
+        token: "t",
+      });
+      await assertRejects(() => data.list(), Error, "302 redirect");
+    } finally {
+      await r.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
     }
   },
 });

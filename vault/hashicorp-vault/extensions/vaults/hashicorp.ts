@@ -244,9 +244,12 @@ const MAX_REDIRECTS = 3;
 /**
  * Redirects that are followed: 307 and 308, which keep the method and body by
  * definition and are what Vault sends. 301, 302 and 303 would turn a write
- * into a GET under fetch's rules; they are returned as errors instead.
+ * into a GET under fetch's rules; they are reported as errors instead.
  */
 const REDIRECT_STATUSES = new Set([307, 308]);
+
+/** Redirects reported with their target instead of followed. */
+const UNFOLLOWED_REDIRECTS = new Set([301, 302, 303]);
 
 /**
  * Wraps `fetch` so a network-level failure (DNS, connection refused, TLS,
@@ -283,6 +286,22 @@ async function vaultFetch(
       );
     }
     const location = response.headers.get("location");
+    if (location !== null && UNFOLLOWED_REDIRECTS.has(response.status)) {
+      // Usually an ingress moving http to https. Name only the origin: a
+      // Location's query string is the server's, not ours to print.
+      await response.body?.cancel();
+      let target = "another location";
+      try {
+        target = new URL(location, current).origin;
+      } catch {
+        // Keep the generic wording.
+      }
+      throw new Error(
+        `Vault ${operation} request failed${context}: ${response.status} ` +
+          `redirect to ${target} not followed (only 307 and 308 are). If ` +
+          "the server is moving you to https, set address to the https URL.",
+      );
+    }
     if (!REDIRECT_STATUSES.has(response.status) || location === null) {
       return response;
     }

@@ -365,9 +365,16 @@ is unreachable. With `auth.method` set to `kubernetes` or `jwt` this check never
 runs.
 
 **"No Vault address found."** Neither `address` in the vault config nor the
-`VAULT_ADDR` environment variable is set. "VAULT_ADDR is not a valid URL" means
-the variable is set but cannot be parsed; a config `address` would have been
-validated by the schema instead.
+`VAULT_ADDR` environment variable is set. "VAULT_ADDR is not a valid http:// or
+https:// URL" means the variable is set but cannot be parsed, or has another
+scheme. A missing scheme is the usual cause: `vault.internal:8200` parses as a
+URL with the scheme `vault.internal:`. A config `address` is checked the same
+way by the schema.
+
+**"... 301 redirect to `<origin>` not followed (only 307 and 308 are)."** Only
+Vault's own standby redirects (307, 308) are followed. A 301, 302 or 303 usually
+comes from an ingress or load balancer moving `http://` to `https://`; set
+`address` to the `https://` URL it names.
 
 **"Cannot read caCertPath ..."** The file named by `caCertPath` does not exist,
 is not readable by the swamp process, is not a regular file, or is larger than 1
