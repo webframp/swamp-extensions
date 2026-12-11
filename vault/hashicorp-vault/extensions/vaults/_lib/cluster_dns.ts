@@ -15,6 +15,8 @@
  */
 // SPDX-License-Identifier: Apache-2.0
 
+import { readBoundedTextFileSync } from "./files.ts";
+
 /** Where the kubelet mounts a pod's service-account token by default. */
 export const DEFAULT_SA_TOKEN_PATH =
   "/var/run/secrets/kubernetes.io/serviceaccount/token";
@@ -146,13 +148,10 @@ export function clusterDns(resolvConfPath = "/etc/resolv.conf"): ClusterDns {
   if (cached) return cached;
   let dns: ClusterDns = {};
   try {
-    const info = Deno.statSync(resolvConfPath);
-    if (info.isFile && info.size <= MAX_RESOLV_CONF_BYTES) {
-      dns = clusterDnsFrom(
-        Deno.readTextFileSync(resolvConfPath),
-        Deno.env.get("LOCALDOMAIN"),
-      );
-    }
+    dns = clusterDnsFrom(
+      readBoundedTextFileSync(resolvConfPath, MAX_RESOLV_CONF_BYTES),
+      Deno.env.get("LOCALDOMAIN"),
+    );
   } catch {
     // No resolv.conf, or not readable: no cluster DNS.
   }

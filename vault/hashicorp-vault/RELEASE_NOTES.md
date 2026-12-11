@@ -52,7 +52,12 @@ requests still follow redirects to other plain-`http` hosts with the token; use
 
 **Added:** `tokenFile`: a path to a file holding a Vault token, such as a Vault
 Agent sink. It is read on every request, so a rotated token is picked up, and a
-403 re-reads it and retries once.
+403 re-reads it and retries once if the token changed.
+
+**Changed:** A token from any source (`tokenFile`, `VAULT_TOKEN`,
+`~/.vault-token`, the config) with whitespace or control characters inside it is
+refused before any request, without quoting it. A config field spelled close to
+a known one (`token_file`) is rejected instead of silently ignored.
 
 **Deprecated:** The config `token` field. swamp stores vault configs as plain
 text by design, so a literal token there sits in cleartext in a committed file.

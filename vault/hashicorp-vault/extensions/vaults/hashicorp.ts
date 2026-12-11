@@ -20,6 +20,7 @@ import {
   type VaultSpanAttributes,
   withVaultSpan,
 } from "./_lib/tracing.ts";
+import { readBoundedTextFileSync } from "./_lib/files.ts";
 import {
   clusterDns,
   DEFAULT_SA_TOKEN_PATH,
@@ -148,40 +149,73 @@ const ConfigSchema = z.object({
     "PEM file of the CA that signed the Vault server certificate, for a Vault " +
       "behind a private CA. Used for every request, including login.",
   ),
-}).refine(
-  // A token next to a login method would either silently win or silently
-  // lose. Neither is what the person who wrote both meant.
-  (config) => !hasTokenConflict(config),
-  {
-    path: ["token"],
-    message: "token and tokenFile cannot be combined with auth.method " +
-      '"kubernetes", "jwt" or "auto"; remove one of them',
-    // Run even when another field failed, so this is reported alongside, say,
-    // a missing role rather than only after it is fixed. The input may then
-    // be malformed, which `hasTokenConflict` tolerates.
-    when: () => true,
-  },
-).refine(
-  (config) => !(config.token !== undefined && config.tokenFile !== undefined),
-  {
-    path: ["tokenFile"],
-    message: "token and tokenFile cannot both be set; remove token",
-  },
-);
-
-/** True when a config sets a token or tokenFile and a login method. Tolerates bad input. */
-function hasTokenConflict(config: unknown): boolean {
-  if (typeof config !== "object" || config === null) return false;
-  const { token, tokenFile, auth } = config as {
-    token?: unknown;
-    tokenFile?: unknown;
-    auth?: unknown;
+}).loose().superRefine((parsed, ctx) => {
+  // Runs even when another field failed (see `when` below), so a conflict is
+  // reported alongside, say, a missing role. The input may then be malformed.
+  if (typeof parsed !== "object" || parsed === null) return;
+  const config = parsed as Record<string, unknown> & {
+    auth?: { method?: unknown };
   };
-  if (token === undefined && tokenFile === undefined) return false;
-  if (typeof auth !== "object" || auth === null) return false;
-  const method = (auth as { method?: unknown }).method;
-  return method === "kubernetes" || method === "jwt" || method === "auto";
+  // A token next to a login method would either silently win or silently
+  // lose. Neither is what the person who wrote both meant. Reported under the
+  // field that was set.
+  const auth = typeof config.auth === "object" && config.auth !== null
+    ? config.auth
+    : undefined;
+  const method = auth?.method;
+  const login = method === "kubernetes" || method === "jwt" ||
+    method === "auto";
+  for (const field of ["token", "tokenFile"] as const) {
+    if (login && config[field] !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: [field],
+        message: `${field} cannot be combined with auth.method "${method}"; ` +
+          "remove one of them",
+      });
+    }
+  }
+  if (config.token !== undefined && config.tokenFile !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["tokenFile"],
+      message: "token and tokenFile cannot both be set; remove token",
+    });
+  }
+  // Unknown keys are allowed, as before, except a near miss of a known one:
+  // a dropped `token_file` would silently fall back to another token.
+  for (const key of Object.keys(config)) {
+    if (KNOWN_CONFIG_KEYS.has(key)) continue;
+    const known = KNOWN_BY_NORMALIZED.get(normalizeKey(key));
+    if (known !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: [key],
+        message: `unknown field "${key}"; did you mean "${known}"?`,
+      });
+    }
+  }
+}, { when: () => true });
+
+/** Lowercase, without `_` and `-`: `token_file` and `TokenFile` both match. */
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[_-]/g, "");
 }
+
+const KNOWN_CONFIG_KEYS = new Set([
+  "address",
+  "token",
+  "tokenFile",
+  "mount",
+  "kvVersion",
+  "namespace",
+  "auth",
+  "caCertPath",
+]);
+
+const KNOWN_BY_NORMALIZED = new Map(
+  [...KNOWN_CONFIG_KEYS].map((k) => [normalizeKey(k), k]),
+);
 
 type ParsedConfig = z.infer<typeof ConfigSchema>;
 type LoginAuth = Exclude<
@@ -199,26 +233,47 @@ type LoginAuth = Exclude<
  * Throws with an actionable error if no token is found.
  */
 function resolveToken(configToken: string | undefined): string {
-  if (configToken) return configToken;
+  if (configToken) return headerSafeToken(configToken, "the config token");
 
   const envToken = Deno.env.get("VAULT_TOKEN");
-  if (envToken) return envToken;
+  if (envToken) return headerSafeToken(envToken.trim(), "VAULT_TOKEN");
 
+  let fileToken = "";
   try {
     const home = Deno.env.get("HOME") ?? Deno.env.get("USERPROFILE") ?? "";
     if (home) {
-      const fileToken = Deno.readTextFileSync(`${home}/.vault-token`).trim();
-      if (fileToken) return fileToken;
+      fileToken = readBoundedTextFileSync(
+        `${home}/.vault-token`,
+        MAX_TOKEN_FILE_BYTES,
+      ).trim();
     }
   } catch {
     // File doesn't exist or isn't readable — fall through
   }
+  if (fileToken) return headerSafeToken(fileToken, "~/.vault-token");
 
   throw new Error(
     "No Vault token found. Run 'vault login' to store a token in " +
       "~/.vault-token, where this provider reads it, or set tokenFile in " +
       "the vault config. The VAULT_TOKEN environment variable is also read, " +
       "but it is not recommended.",
+  );
+}
+
+/**
+ * Returns `token` if it can be sent as a header value, and throws otherwise.
+ *
+ * Only printable ASCII without spaces is a Vault token. Anything else would be
+ * rejected by fetch, and Deno's error for a header value with a newline quotes
+ * the whole value, which would put the token in a thrown message. The message
+ * here names where the token came from, never the token.
+ */
+function headerSafeToken(token: string, source: string): string {
+  if (/^[\x21-\x7e]+$/.test(token)) return token;
+  throw new Error(
+    `${source} holds a token with whitespace or control characters ` +
+      "inside it, so it is not sent. Check that the file or variable holds " +
+      "exactly one token.",
   );
 }
 
@@ -298,6 +353,15 @@ async function vaultFetch(
     try {
       response = await fetch(current, { ...init, redirect: "manual" });
     } catch (cause) {
+      // A rejected header value is quoted in Deno's message, and a header
+      // here can be a credential: say what happened, keep neither the text
+      // nor the error. Tokens are checked earlier; this is the backstop.
+      if (cause instanceof TypeError && /header/i.test(cause.message)) {
+        throw new Error(
+          `Vault ${operation} request failed${context}: a request header ` +
+            "was rejected before sending",
+        );
+      }
       const reason = cause instanceof Error ? cause.message : String(cause);
       throw new Error(
         `Vault ${operation} request failed${context}: could not reach ` +
@@ -425,14 +489,7 @@ function createCaClient(
 ): { client: Deno.HttpClient; pem: string } {
   let pem: string;
   try {
-    // Checked before reading, as for the JWT file: createProvider is
-    // synchronous, so a FIFO here would hang it.
-    const info = Deno.statSync(caCertPath);
-    if (!info.isFile) throw new Error("not a regular file");
-    if (info.size > MAX_CA_BYTES) {
-      throw new Error(`larger than ${MAX_CA_BYTES} bytes`);
-    }
-    pem = Deno.readTextFileSync(caCertPath);
+    pem = readBoundedTextFileSync(caCertPath, MAX_CA_BYTES);
   } catch (cause) {
     const reason = cause instanceof Error ? cause.message : String(cause);
     throw new Error(`Cannot read caCertPath "${caCertPath}": ${reason}`, {
@@ -484,21 +541,12 @@ function readTokenFile(path: string): string {
     new Error(`Cannot read tokenFile "${path}": ${reason}`, { cause });
   let token: string;
   try {
-    // Checked before reading: a FIFO would block, /dev/zero never ends.
-    const info = Deno.statSync(path);
-    if (!info.isFile) throw fail("not a regular file");
-    if (info.size > MAX_TOKEN_FILE_BYTES) {
-      throw fail(`larger than ${MAX_TOKEN_FILE_BYTES} bytes`);
-    }
-    token = Deno.readTextFileSync(path).trim();
+    token = readBoundedTextFileSync(path, MAX_TOKEN_FILE_BYTES).trim();
   } catch (cause) {
-    if (cause instanceof Error && cause.message.startsWith("Cannot read")) {
-      throw cause;
-    }
     throw fail(cause instanceof Error ? cause.message : String(cause), cause);
   }
   if (!token) throw fail("the file is empty");
-  return token;
+  return headerSafeToken(token, `tokenFile "${path}"`);
 }
 
 /**
@@ -615,7 +663,7 @@ interface LoginOptions {
  * {@link MAX_JWT_BYTES}: a FIFO would block and a device such as /dev/zero
  * would never end.
  */
-async function readJwt(opts: LoginOptions): Promise<string> {
+function readJwt(opts: LoginOptions): string {
   const unreadable = (reason: string, cause?: unknown) =>
     new Error(
       `Vault ${opts.method} login: cannot read the service account token at ` +
@@ -624,22 +672,9 @@ async function readJwt(opts: LoginOptions): Promise<string> {
         "auth.tokenPath).",
       { cause },
     );
-  let info: Deno.FileInfo;
-  try {
-    info = await Deno.stat(opts.tokenPath);
-  } catch (cause) {
-    throw unreadable(
-      cause instanceof Error ? cause.message : String(cause),
-      cause,
-    );
-  }
-  if (!info.isFile) throw unreadable("not a regular file");
-  if (info.size > MAX_JWT_BYTES) {
-    throw unreadable(`larger than ${MAX_JWT_BYTES} bytes`);
-  }
   let jwt: string;
   try {
-    jwt = (await Deno.readTextFile(opts.tokenPath)).trim();
+    jwt = readBoundedTextFileSync(opts.tokenPath, MAX_JWT_BYTES).trim();
   } catch (cause) {
     throw unreadable(
       cause instanceof Error ? cause.message : String(cause),
@@ -664,7 +699,7 @@ async function readJwt(opts: LoginOptions): Promise<string> {
 async function login(
   opts: LoginOptions,
 ): Promise<{ token: string; leaseSeconds: number }> {
-  const jwt = await readJwt(opts);
+  const jwt = readJwt(opts);
 
   const context = `role: ${opts.role}, mount: ${opts.mount}`;
   const hint = opts.chosenByAuto
@@ -1042,10 +1077,20 @@ export const vault = {
       const token = await auth.getToken();
       const response = await send(token);
       if (response.status !== 403 || !auth.refreshable) return response;
-      await response.body?.cancel();
       auth.invalidate(token);
+      let fresh: string;
+      try {
+        fresh = await auth.getToken();
+      } catch (err) {
+        await response.body?.cancel();
+        throw err;
+      }
+      // An unchanged token (a token file nobody rotated) would only be
+      // refused again: report this 403 instead of sending the request twice.
+      if (fresh === token) return response;
+      await response.body?.cancel();
       recordCount(Attr.VAULT_AUTH_RELOGIN, true);
-      return await send(await auth.getToken());
+      return await send(fresh);
     };
 
     const buildPath = (key: string, operation: "data" | "metadata"): string => {

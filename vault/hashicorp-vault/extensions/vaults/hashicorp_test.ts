@@ -3344,3 +3344,155 @@ Deno.test({
     }
   },
 });
+
+// -- Token values and config field names ------------------------------------
+
+Deno.test({
+  name:
+    "tokens: one with whitespace or control characters inside is never sent or quoted",
+  sanitizeResources: false,
+  fn: async () => {
+    const s = startLoginServer();
+    const dir = await makeTestDir();
+    const bad = "TOKEN-CANARY\nINNER";
+    try {
+      await Deno.writeTextFile(`${dir}/sink`, `${bad}\r\n`);
+      await Deno.writeTextFile(`${dir}/.vault-token`, bad);
+      const attempts: [string, () => unknown][] = [
+        [
+          "tokenFile",
+          () =>
+            vault.createProvider("b1", {
+              address: s.url,
+              tokenFile: `${dir}/sink`,
+            }),
+        ],
+        [
+          "config token",
+          () => vault.createProvider("b2", { address: s.url, token: bad }),
+        ],
+      ];
+      for (const [label, attempt] of attempts) {
+        const err = assertThrows(attempt, Error, "whitespace or control");
+        assertEquals(err.message.includes("TOKEN-CANARY"), false, label);
+      }
+      await withEnv({ VAULT_TOKEN: bad }, () => {
+        const err = assertThrows(
+          () => vault.createProvider("b3", { address: s.url }),
+          Error,
+          "VAULT_TOKEN holds a token",
+        );
+        assertEquals(err.message.includes("TOKEN-CANARY"), false);
+        return Promise.resolve();
+      });
+      await withEnv({ VAULT_TOKEN: undefined, HOME: dir }, () => {
+        const err = assertThrows(
+          () => vault.createProvider("b4", { address: s.url }),
+          Error,
+          "~/.vault-token holds a token",
+        );
+        assertEquals(err.message.includes("TOKEN-CANARY"), false);
+        return Promise.resolve();
+      });
+      assertEquals(s.data.length, 0);
+    } finally {
+      await s.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "tokens: a rejected header value is never quoted, as a backstop",
+  sanitizeResources: false,
+  fn: async () => {
+    // Tokens are checked before sending; the namespace header is not, so it
+    // stands in for any header Deno refuses.
+    const s = startLoginServer();
+    try {
+      const provider = vault.createProvider("hdr", {
+        address: s.url,
+        token: "t",
+        namespace: "team-a\nHEADER-CANARY",
+      });
+      const err = await assertRejects(() => provider.get("k"), Error);
+      assertEquals(err.message.includes("request header was rejected"), true);
+      assertEquals(err.message.includes("HEADER-CANARY"), false);
+      assertEquals(err.cause, undefined);
+    } finally {
+      await s.server.shutdown();
+    }
+  },
+});
+
+Deno.test("config schema: a near miss of a known field is rejected, other extra keys are not", () => {
+  const base = { address: "https://vault.example.com", token: "t" };
+  for (
+    const key of [
+      "token_file",
+      "TokenFile",
+      "token-file",
+      "ca_cert_path",
+      "kv_version",
+    ]
+  ) {
+    const result = vault.configSchema.safeParse({ ...base, [key]: "x" });
+    assertEquals(result.success, false, key);
+    assertEquals(
+      result.error?.issues.some((i) => i.message.includes("did you mean")),
+      true,
+      key,
+    );
+  }
+  assertEquals(
+    vault.configSchema.safeParse({ ...base, comment: "ops team" }).success,
+    true,
+  );
+});
+
+Deno.test("config schema: a login conflict is reported under the field that was set", () => {
+  const auth = { method: "kubernetes", role: "r" };
+  const paths = (config: Record<string, unknown>) =>
+    vault.configSchema.safeParse(config).error?.issues.map((i) =>
+      i.path.join(".")
+    ) ?? [];
+  assertEquals(
+    paths({ address: "https://v.example.com", tokenFile: "/f", auth }),
+    ["tokenFile"],
+  );
+  assertEquals(
+    paths({ address: "https://v.example.com", token: "t", auth }),
+    ["token"],
+  );
+});
+
+Deno.test({
+  name: "tokenFile: a 403 with an unchanged file is reported without resending",
+  sanitizeResources: false,
+  fn: async () => {
+    const s = startLoginServer({ data: DENIED });
+    const dir = await makeTestDir();
+    try {
+      await Deno.writeTextFile(`${dir}/sink`, "same-token");
+      const spans = await withSpans(async () => {
+        const provider = vault.createProvider("same403", {
+          address: s.url,
+          tokenFile: `${dir}/sink`,
+        });
+        await assertRejects(
+          () => provider.get("k"),
+          Error,
+          "permission denied",
+        );
+      });
+      assertEquals(s.data.length, 1);
+      assertEquals(
+        spanNamed(spans, "Vault get").attributes["vault.auth_relogin"],
+        undefined,
+      );
+    } finally {
+      await s.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});

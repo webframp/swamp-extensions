@@ -63,8 +63,10 @@ when the token expires.
 
 To read the token from a file instead, such as the sink of a Vault Agent running
 beside swamp, set `tokenFile` to its path. The provider reads the file on every
-request, so a token the agent rotates is picked up, and a 403 reads it again and
-retries once. `tokenFile` replaces the chain below; it cannot be combined with
+request, so a token the agent rotates is picked up. A 403 reads it again and, if
+the token changed, retries once; an unchanged token's 403 is reported as is. The
+file must hold exactly one token: whitespace or control characters inside it are
+refused. `tokenFile` replaces the chain below; it cannot be combined with
 `token` or with a Kubernetes or JWT login.
 
 Without `tokenFile`, the provider resolves the token in this order: the config
@@ -378,6 +380,21 @@ is unreachable. With `auth.method` set to `kubernetes` or `jwt`, or with
 unreadable, not a regular file, larger than 64 KiB, or empty. This is checked
 when the provider is created and on every request. For a Vault Agent sink, check
 that the agent is running and has authenticated.
+
+**"... holds a token with whitespace or control characters inside it, so it is
+not sent."** The token from `tokenFile`, `VAULT_TOKEN`, `~/.vault-token` or the
+config holds a line break, a space or another control character between its
+ends: a hand-edited file, two tokens joined, or a comment line. Make the source
+hold exactly one token. The message never includes the token.
+
+**"... a request header was rejected before sending."** A header value, such as
+`namespace`, contains a character HTTP does not allow, usually a line break. The
+rejected value is not printed, because a header can carry a credential.
+
+**"unknown field "...": did you mean "..."?"** A config field is spelled close
+to a known one, such as `token_file` for `tokenFile`. It is rejected rather than
+ignored, because an ignored `tokenFile` would fall back to another token. Other
+unknown fields are still allowed.
 
 **"vault ... sets the config token field, which is deprecated."** The vault
 config holds a literal token. Remove it with `swamp vault edit`, then run
