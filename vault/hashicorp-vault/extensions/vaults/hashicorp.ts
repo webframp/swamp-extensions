@@ -77,8 +77,8 @@ const LoginAuthFields = {
       '"vault" rather than the default token.',
   ),
   namespace: z.string().optional().describe(
-    "Vault Enterprise namespace of the auth mount. Defaults to the top-level " +
-      "namespace.",
+    "Vault Enterprise namespace of the auth mount. Defaults to the config's " +
+      'top-level `namespace` field; set "" to log in at the root namespace.',
   ),
   loginTimeoutSeconds: z.number().positive().max(300).default(30).describe(
     "How long a login may take before it is abandoned and reported as failed.",
@@ -295,7 +295,9 @@ const MAX_CA_BYTES = 1024 * 1024;
  * (swamp 20261210.144127.0): a login and reads over HTTPS to a server whose
  * certificate came from a private CA succeeded with this client.
  */
-function createCaClient(caCertPath: string): Deno.HttpClient {
+function createCaClient(
+  caCertPath: string,
+): { client: Deno.HttpClient; pem: string } {
   let pem: string;
   try {
     // Checked before reading, as for the JWT file: createProvider is
@@ -323,7 +325,7 @@ function createCaClient(caCertPath: string): Deno.HttpClient {
     client = Deno.createHttpClient({ caCerts: [pem] });
     caClients.set(pem, client);
   }
-  return client;
+  return { client, pem };
 }
 
 /**
@@ -409,8 +411,8 @@ interface LoginOptions {
   namespace?: string;
   baseUrl: string;
   client?: Deno.HttpClient;
-  /** Path behind `client`, part of the cache key. */
-  caCertPath?: string;
+  /** CA bundle behind `client`, part of the cache key. */
+  caPem?: string;
   timeoutMs: number;
 }
 
@@ -581,7 +583,9 @@ function loginAuthenticator(
     opts.role,
     opts.tokenPath,
     opts.method,
-    opts.caCertPath ?? "",
+    // The bundle, not its path: the same path may hold a different CA by the
+    // time another provider is created, and the HTTP client is keyed the same way.
+    opts.caPem ?? "",
     opts.timeoutMs,
     opts.chosenByAuto,
   ]);
@@ -700,7 +704,7 @@ function createAuthenticator(
   name: string,
   parsed: ParsedConfig,
   baseUrl: string,
-  client: Deno.HttpClient | undefined,
+  ca: { client: Deno.HttpClient; pem: string } | undefined,
 ): Authenticator {
   const auth = parsed.auth;
   if (auth === undefined || auth.method === "token") {
@@ -722,8 +726,8 @@ function createAuthenticator(
       tokenPath: loginAuth.tokenPath,
       namespace: loginAuth.namespace ?? parsed.namespace,
       baseUrl,
-      client,
-      caCertPath: parsed.caCertPath,
+      client: ca?.client,
+      caPem: ca?.pem,
       timeoutMs: loginAuth.loginTimeoutSeconds * 1000,
     },
     {
@@ -756,10 +760,11 @@ export const vault = {
   ): VaultProviderInstance => {
     const parsed = ConfigSchema.parse(config);
     const baseUrl = resolveAddress(parsed.address);
-    const client = parsed.caCertPath
+    const ca = parsed.caCertPath
       ? createCaClient(parsed.caCertPath)
       : undefined;
-    const auth = createAuthenticator(name, parsed, baseUrl, client);
+    const client = ca?.client;
+    const auth = createAuthenticator(name, parsed, baseUrl, ca);
 
     const headers = (token: string): Record<string, string> => {
       const h: Record<string, string> = {

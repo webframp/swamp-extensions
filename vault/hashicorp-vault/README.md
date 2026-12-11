@@ -88,7 +88,8 @@ vaults:
         role: swamp-runner
         tokenPath: /var/run/secrets/vault/token # projected token, see below
         # mount: kubernetes  # default: "kubernetes", or "jwt" for method jwt
-        # namespace: admin   # Enterprise: namespace of the auth mount
+        # namespace: admin   # Enterprise: namespace of the auth mount;
+        #                    # defaults to `namespace` above, "" for root
         # loginTimeoutSeconds: 30  # default 30, at most 300
 ```
 
@@ -208,8 +209,12 @@ cleartext.
   request once. A second 403 (usually a policy denial) is reported as is.
 - Login tokens are shared within one process by every vault entry that logs in
   with the same settings (address, auth namespace, mount, role, token path, auth
-  method, `caCertPath` and `loginTimeoutSeconds`), so an entry never inherits a
-  login made with another entry's CA or timeout.
+  method, whether `auto` chose it, the CA certificate and
+  `loginTimeoutSeconds`), so an entry never inherits a login made with another
+  entry's CA or timeout.
+- A refresh that runs in the background can keep a short-lived process alive
+  after its work is done, for at most `loginTimeoutSeconds`, if Vault stops
+  answering logins at that moment.
 
 ## Usage
 
@@ -263,13 +268,13 @@ The provider emits OpenTelemetry spans for every vault operation. It uses
 `@opentelemetry/api` only and never configures a TracerProvider — the swamp host
 does that. With no provider configured the tracer is a no-op.
 
-| Span          | When                                                                 |
-| ------------- | -------------------------------------------------------------------- |
-| `Vault get`   | reading a secret                                                     |
-| `Vault put`   | writing a secret                                                     |
-| `Vault list`  | enumerating keys                                                     |
-| `Vault LIST`  | one per HTTP request in the recursive walk                           |
-| `Vault login` | a Kubernetes or JWT login, nested under the operation that needed it |
+| Span          | When                                                                  |
+| ------------- | --------------------------------------------------------------------- |
+| `Vault get`   | reading a secret                                                      |
+| `Vault put`   | writing a secret                                                      |
+| `Vault list`  | enumerating keys                                                      |
+| `Vault LIST`  | one per HTTP request in the recursive walk                            |
+| `Vault login` | a Kubernetes or JWT login, nested under the operation that started it |
 
 Attributes: `vault.name`, `vault.secret_key`, `vault.kv_version`, `rpc.system`,
 `rpc.service`, `rpc.method`, `vault.keys_returned` on `list`, `vault.truncated`
@@ -326,9 +331,9 @@ runs.
 the variable is set but cannot be parsed; a config `address` would have been
 validated by the schema instead.
 
-**"Cannot read caCertPath ..."** The file named by `caCertPath` does not exist
-or is not readable by the swamp process. This fires when the provider is
-created, before any request.
+**"Cannot read caCertPath ..."** The file named by `caCertPath` does not exist,
+is not readable by the swamp process, is not a regular file, or is larger than 1
+MiB. This fires when the provider is created, before any request.
 
 In the messages below, `kubernetes` reads `jwt` when `auth.method` is `jwt`.
 

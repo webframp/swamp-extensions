@@ -2160,15 +2160,29 @@ Deno.test({
       );
       await provider.get("k");
       // Inside the refresh window: the refresh fails, the old token works.
-      await withClockOffset(
-        (LEASE_SECONDS - 30) * 1000,
-        () => provider.get("k"),
-      );
-      // The refresh runs in the background; let it fail and settle.
-      await waitFor(() => s.logins.length === 2);
-      await settle();
-      assertEquals(s.logins.length, 2);
-      assertEquals(s.data.map((d) => d.token), ["token-0", "token-0"]);
+      // The clock stays shifted until the background refresh has settled, so
+      // its failure handler sees the same time as the reads.
+      await withClockOffset((LEASE_SECONDS - 30) * 1000, async () => {
+        assertEquals(await provider.get("k"), "the-secret");
+        await waitFor(() => s.logins.length === 2);
+        await settle();
+        // The old token was put back: no login within the retry backoff.
+        await provider.get("k");
+        assertEquals(s.logins.length, 2);
+      });
+      assertEquals(s.data.map((d) => d.token), [
+        "token-0",
+        "token-0",
+        "token-0",
+      ]);
+      // After the five-second backoff, still before expiry: another
+      // background attempt, and the old token is still served.
+      await withClockOffset((LEASE_SECONDS - 24) * 1000, async () => {
+        await provider.get("k");
+        await waitFor(() => s.logins.length === 3);
+        await settle();
+      });
+      assertEquals(s.data.at(-1)?.token, "token-0");
       // Past expiry there is nothing to fall back to.
       await withClockOffset(
         (LEASE_SECONDS + 1) * 1000,
@@ -2541,3 +2555,19 @@ Deno.test(
     assertEquals(paths.includes("auth.role"), true);
   },
 );
+
+Deno.test({
+  name: 'kubernetes login: auth.namespace "" logs in at the root namespace',
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-root", async (s, tokenPath) => {
+      const provider = vault.createProvider("root", {
+        ...k8sConfig(s.url, tokenPath, { namespace: "" }),
+        namespace: "team-a",
+      });
+      await provider.get("k");
+      assertEquals(s.logins[0].namespace, null);
+      assertEquals(s.data[0].namespace, "team-a");
+    });
+  },
+});
