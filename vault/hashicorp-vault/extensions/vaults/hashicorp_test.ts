@@ -46,18 +46,26 @@ Deno.test("vault export conforms to VaultProvider contract", () => {
       },
     ],
     invalidConfigs: [
-      {}, // Missing required fields
-      { token: "hvs.xxx" }, // Missing address
       { address: "not-a-url", token: "hvs.xxx" }, // Invalid URL
+      { address: "https://v.example.com", auth: { method: "kubernetes" } }, // No role
+      { address: "https://v.example.com", auth: { method: "auto" } }, // No role
+      { address: "https://v.example.com", auth: { method: "ldap" } }, // Unknown method
     ],
   });
 });
 
 Deno.test("createProvider throws on missing address", () => {
-  assertThrows(
-    () => vault.createProvider("bad-vault", { token: "hvs.xxx" }),
-    Error,
-  );
+  const originalAddr = Deno.env.get("VAULT_ADDR");
+  Deno.env.delete("VAULT_ADDR");
+  try {
+    assertThrows(
+      () => vault.createProvider("bad-vault", { token: "hvs.xxx" }),
+      Error,
+      "No Vault address found",
+    );
+  } finally {
+    if (originalAddr !== undefined) Deno.env.set("VAULT_ADDR", originalAddr);
+  }
 });
 
 Deno.test("createProvider throws on missing token when no env or file", () => {
@@ -1048,6 +1056,1004 @@ Deno.test({
       assertEquals(requests, 10);
     } finally {
       await server.shutdown();
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Kubernetes and JWT login
+//
+// Every test logs in as a unique role. The login cache is module-scoped and
+// keyed by address and role, and a test server's port can be reused by a later
+// test, so a shared role could hand one test another test's token.
+// ---------------------------------------------------------------------------
+
+const TEST_TMP_ROOT = ".test-tmp";
+
+/** A temp dir under the one path the test task may read and write. */
+async function makeTestDir(): Promise<string> {
+  await Deno.mkdir(TEST_TMP_ROOT, { recursive: true });
+  return await Deno.makeTempDir({ dir: TEST_TMP_ROOT });
+}
+
+/** Sets (or, for `undefined`, deletes) env vars around `fn`, restoring them after. */
+async function withEnv<T>(
+  vars: Record<string, string | undefined>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(vars)) {
+    saved.set(k, Deno.env.get(k));
+    if (v === undefined) Deno.env.delete(k);
+    else Deno.env.set(k, v);
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
+    }
+  }
+}
+
+/** Shifts `Date.now` forward by `offsetMs` around `fn`. */
+async function withClockOffset<T>(
+  offsetMs: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const realNow = Date.now;
+  Date.now = () => realNow() + offsetMs;
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+/** Env with no token anywhere, so the token chain can only fail. */
+const NO_TOKEN_ENV = {
+  VAULT_TOKEN: undefined,
+  HOME: "/tmp/nonexistent-vault-test-dir",
+  KUBERNETES_SERVICE_HOST: undefined,
+};
+
+interface LoginRecord {
+  path: string;
+  method: string;
+  namespace: string | null;
+  body: { role?: string; jwt?: string };
+}
+
+interface DataRecord {
+  method: string;
+  path: string;
+  token: string | null;
+  namespace: string | null;
+  body: string;
+}
+
+interface LoginServer {
+  url: string;
+  server: Deno.HttpServer;
+  logins: LoginRecord[];
+  data: DataRecord[];
+}
+
+interface LoginServerOptions {
+  /** Response to the Nth login (0-based). Defaults to issuing `token-N`. */
+  login?: (n: number, body: LoginRecord["body"]) => Response;
+  /** Response to a data request. Defaults to a stored `value` for any token. */
+  data?: (record: DataRecord) => Response;
+}
+
+const LEASE_SECONDS = 600;
+
+function startLoginServer(opts: LoginServerOptions = {}): LoginServer {
+  const logins: LoginRecord[] = [];
+  const data: DataRecord[] = [];
+  const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+    const path = new URL(req.url).pathname;
+    if (path.startsWith("/v1/auth/")) {
+      const body = await req.json();
+      const n = logins.length;
+      logins.push({
+        path,
+        method: req.method,
+        namespace: req.headers.get("X-Vault-Namespace"),
+        body,
+      });
+      return opts.login?.(n, body) ??
+        Response.json({
+          auth: {
+            client_token: `token-${n}`,
+            lease_duration: LEASE_SECONDS,
+            renewable: false,
+          },
+        });
+    }
+    const record: DataRecord = {
+      method: req.method,
+      path,
+      token: req.headers.get("X-Vault-Token"),
+      namespace: req.headers.get("X-Vault-Namespace"),
+      body: await req.text(),
+    };
+    data.push(record);
+    if (opts.data) return opts.data(record);
+    if (req.method === "LIST") {
+      return Response.json({ data: { keys: ["a"] } });
+    }
+    return Response.json({ data: { data: { value: "the-secret" } } });
+  });
+  const addr = server.addr as Deno.NetAddr;
+  return { url: `http://localhost:${addr.port}`, server, logins, data };
+}
+
+/** Writes a JWT file and returns its path. */
+async function writeJwt(dir: string, jwt: string): Promise<string> {
+  const path = `${dir}/token`;
+  await Deno.writeTextFile(path, jwt);
+  return path;
+}
+
+/** A kubernetes-auth config for `url` with a unique role. */
+function k8sConfig(
+  url: string,
+  tokenPath: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    address: url,
+    auth: {
+      method: "kubernetes",
+      role: `role-${crypto.randomUUID()}`,
+      tokenPath,
+      ...extra,
+    },
+  };
+}
+
+/** Runs `fn` against a login server and a JWT file, cleaning up both. */
+async function withLoginServer(
+  opts: LoginServerOptions,
+  jwt: string,
+  fn: (server: LoginServer, tokenPath: string, dir: string) => Promise<void>,
+): Promise<void> {
+  const server = startLoginServer(opts);
+  const dir = await makeTestDir();
+  try {
+    await fn(server, await writeJwt(dir, jwt), dir);
+  } finally {
+    await server.server.shutdown();
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+// -- Schema -----------------------------------------------------------------
+
+Deno.test("auth schema: rejects invalid login configs", () => {
+  const base = { address: "https://vault.example.com" };
+  const invalid: Record<string, unknown>[] = [
+    { ...base, auth: { method: "kubernetes" } },
+    { ...base, auth: { method: "jwt", role: "" } },
+    { ...base, auth: { method: "auto" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "/abs" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "a/../sys" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "a//b" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "." } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "" } },
+    { ...base, token: "t", auth: { method: "kubernetes", role: "r" } },
+    { ...base, token: "t", auth: { method: "jwt", role: "r" } },
+    { ...base, token: "t", auth: { method: "auto", role: "r" } },
+  ];
+  for (const config of invalid) {
+    assertEquals(
+      vault.configSchema.safeParse(config).success,
+      false,
+      `expected rejection: ${JSON.stringify(config)}`,
+    );
+  }
+});
+
+Deno.test("auth schema: accepts valid login configs", () => {
+  const base = { address: "https://vault.example.com" };
+  const valid: Record<string, unknown>[] = [
+    { ...base, token: "t", auth: { method: "token" } },
+    { ...base, auth: { method: "kubernetes", role: "r" } },
+    { ...base, auth: { method: "jwt", role: "r", mount: "jwt/k8s-prod" } },
+    {
+      ...base,
+      namespace: "admin/team-a",
+      auth: { method: "auto", role: "r", namespace: "admin" },
+    },
+  ];
+  for (const config of valid) {
+    assertEquals(
+      vault.configSchema.safeParse(config).success,
+      true,
+      `expected acceptance: ${JSON.stringify(config)}`,
+    );
+  }
+});
+
+// -- Login request ----------------------------------------------------------
+
+Deno.test({
+  name: "kubernetes login: sends role and JWT, then uses the issued token",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-abc-123\n", async (s, tokenPath) => {
+      const config = k8sConfig(s.url, tokenPath);
+      const role = (config.auth as { role: string }).role;
+      const provider = vault.createProvider("k8s", config);
+      // No request leaves createProvider: the login waits for first use.
+      assertEquals(s.logins.length, 0);
+
+      assertEquals(await provider.get("app/db"), "the-secret");
+      assertEquals(s.logins.length, 1);
+      assertEquals(s.logins[0].method, "POST");
+      assertEquals(s.logins[0].path, "/v1/auth/kubernetes/login");
+      // The file's trailing newline is not part of the JWT.
+      assertEquals(s.logins[0].body, { role, jwt: "jwt-abc-123" });
+      assertEquals(s.logins[0].namespace, null);
+      assertEquals(s.data[0].token, "token-0");
+    });
+  },
+});
+
+Deno.test({
+  name: "jwt login: defaults to the jwt mount, and an explicit mount wins",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-x", async (s, tokenPath) => {
+      const viaDefault = vault.createProvider("jwt", {
+        address: s.url,
+        auth: { method: "jwt", role: `r-${crypto.randomUUID()}`, tokenPath },
+      });
+      await viaDefault.get("k");
+      const viaMount = vault.createProvider("jwt2", {
+        address: s.url,
+        auth: {
+          method: "jwt",
+          role: `r-${crypto.randomUUID()}`,
+          tokenPath,
+          mount: "jwt/k8s-prod",
+        },
+      });
+      await viaMount.get("k");
+      assertEquals(s.logins.map((l) => l.path), [
+        "/v1/auth/jwt/login",
+        "/v1/auth/jwt/k8s-prod/login",
+      ]);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "kubernetes login: auth.namespace goes on the login, namespace on the data request",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-ns", async (s, tokenPath) => {
+      const provider = vault.createProvider("ns", {
+        ...k8sConfig(s.url, tokenPath, { namespace: "admin" }),
+        namespace: "admin/team-a",
+      });
+      await provider.get("k");
+      assertEquals(s.logins[0].namespace, "admin");
+      assertEquals(s.data[0].namespace, "admin/team-a");
+
+      // Without auth.namespace, the login inherits the top-level namespace.
+      const inherited = vault.createProvider("ns2", {
+        ...k8sConfig(s.url, tokenPath),
+        namespace: "team-b",
+      });
+      await inherited.get("k");
+      assertEquals(s.logins[1].namespace, "team-b");
+    });
+  },
+});
+
+// -- Lifecycle --------------------------------------------------------------
+
+Deno.test({
+  name: "kubernetes login: concurrent requests share one login",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-sf", async (s, tokenPath) => {
+      const provider = vault.createProvider("sf", k8sConfig(s.url, tokenPath));
+      await Promise.all(
+        Array.from({ length: 8 }, (_, i) => provider.get(`k${i}`)),
+      );
+      assertEquals(s.logins.length, 1);
+      assertEquals(s.data.length, 8);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: providers for the same identity share a token",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-share", async (s, tokenPath) => {
+      const config = k8sConfig(s.url, tokenPath);
+      await vault.createProvider("a", config).get("k");
+      await vault.createProvider("b", config).get("k");
+      assertEquals(s.logins.length, 1);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: a failed login is not cached",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: (n) =>
+        n === 0
+          ? Response.json({ errors: ["temporarily unavailable"] }, {
+            status: 500,
+          })
+          : Response.json({
+            auth: { client_token: "good", lease_duration: LEASE_SECONDS },
+          }),
+    };
+    await withLoginServer(opts, "jwt-retry", async (s, tokenPath) => {
+      const provider = vault.createProvider(
+        "f",
+        k8sConfig(s.url, tokenPath),
+      );
+      await assertRejects(
+        () => provider.get("k"),
+        Error,
+        "temporarily unavailable",
+      );
+      assertEquals(await provider.get("k"), "the-secret");
+      assertEquals(s.logins.length, 2);
+      assertEquals(s.data.map((d) => d.token), ["good"]);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: the JWT file is re-read on every login",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-v1", async (s, tokenPath) => {
+      const provider = vault.createProvider("rot", k8sConfig(s.url, tokenPath));
+      await provider.get("k");
+      await Deno.writeTextFile(tokenPath, "jwt-v2");
+      // Past the refresh point of the first token.
+      await withClockOffset(LEASE_SECONDS * 1000, () => provider.get("k"));
+      assertEquals(s.logins.map((l) => l.body.jwt), ["jwt-v1", "jwt-v2"]);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "kubernetes login: a token is replaced a minute before expiry, not sooner",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-exp", async (s, tokenPath) => {
+      const provider = vault.createProvider("exp", k8sConfig(s.url, tokenPath));
+      await provider.get("k");
+      await withClockOffset(
+        (LEASE_SECONDS - 61) * 1000,
+        () => provider.get("k"),
+      );
+      assertEquals(s.logins.length, 1);
+      await withClockOffset(
+        (LEASE_SECONDS - 59) * 1000,
+        () => provider.get("k"),
+      );
+      assertEquals(s.logins.length, 2);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "kubernetes login: a very short lease is used for most of its life, not once",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: (n) =>
+        Response.json({ auth: { client_token: `t${n}`, lease_duration: 1 } }),
+    };
+    await withLoginServer(opts, "jwt-short", async (s, tokenPath) => {
+      const provider = vault.createProvider(
+        "short",
+        k8sConfig(s.url, tokenPath),
+      );
+      for (let i = 0; i < 5; i++) await provider.get("k");
+      await withClockOffset(700, () => provider.get("k"));
+      assertEquals(s.logins.length, 1);
+      // A 1s lease is refreshed 0.2s early, not on every call.
+      await withClockOffset(850, () => provider.get("k"));
+      assertEquals(s.logins.length, 2);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: a lease_duration of 0 never expires",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: () =>
+        Response.json({ auth: { client_token: "forever", lease_duration: 0 } }),
+    };
+    await withLoginServer(opts, "jwt-zero", async (s, tokenPath) => {
+      const provider = vault.createProvider(
+        "zero",
+        k8sConfig(s.url, tokenPath),
+      );
+      await provider.get("k");
+      await withClockOffset(
+        10 * 365 * 86_400_000,
+        () => provider.get("k"),
+      );
+      assertEquals(s.logins.length, 1);
+    });
+  },
+});
+
+// -- 403 retry --------------------------------------------------------------
+
+const DENIED = () =>
+  Response.json({ errors: ["permission denied"] }, { status: 403 });
+
+Deno.test({
+  name: "403 retry: a rejected login token logs in again and retries once",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      data: (r) =>
+        r.token === "token-0"
+          ? DENIED()
+          : Response.json({ data: { data: { value: "after-relogin" } } }),
+    };
+    await withLoginServer(opts, "jwt-403", async (s, tokenPath) => {
+      const spans = await withSpans(async () => {
+        const provider = vault.createProvider(
+          "r",
+          k8sConfig(s.url, tokenPath),
+        );
+        assertEquals(await provider.get("k"), "after-relogin");
+      });
+      assertEquals(s.logins.length, 2);
+      assertEquals(s.data.map((d) => d.token), ["token-0", "token-1"]);
+      assertEquals(
+        spanNamed(spans, "Vault get").attributes[
+          "vault.auth_relogin"
+        ],
+        true,
+      );
+    });
+  },
+});
+
+Deno.test({
+  name: "403 retry: a second 403 is thrown, with no further retry",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer(
+      { data: DENIED },
+      "jwt-403b",
+      async (s, tokenPath) => {
+        const provider = vault.createProvider(
+          "r",
+          k8sConfig(s.url, tokenPath),
+        );
+        await assertRejects(
+          () => provider.get("k"),
+          Error,
+          "Vault get failed: permission denied (key: k)",
+        );
+        assertEquals(s.logins.length, 2);
+        assertEquals(s.data.length, 2);
+      },
+    );
+  },
+});
+
+Deno.test({
+  name: "403 retry: a static token's 403 is thrown without a login",
+  sanitizeResources: false,
+  fn: async () => {
+    const s = startLoginServer({ data: DENIED });
+    try {
+      const provider = vault.createProvider("static", {
+        address: s.url,
+        token: "static-token",
+      });
+      await assertRejects(() => provider.get("k"), Error, "permission denied");
+      assertEquals(s.logins.length, 0);
+      assertEquals(s.data.length, 1);
+    } finally {
+      await s.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "403 retry: put replays the same body",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      data: (r) =>
+        r.token === "token-0" ? DENIED() : Response.json({ data: {} }),
+    };
+    await withLoginServer(opts, "jwt-put", async (s, tokenPath) => {
+      const provider = vault.createProvider("p", k8sConfig(s.url, tokenPath));
+      await provider.put("k", JSON.stringify({ a: "1", b: "2" }));
+      assertEquals(s.data.length, 2);
+      assertEquals(s.data[0].body, s.data[1].body);
+      assertEquals(JSON.parse(s.data[1].body), { data: { a: "1", b: "2" } });
+    });
+  },
+});
+
+Deno.test({
+  name: "403 retry: list refreshes the token mid-walk",
+  sanitizeResources: false,
+  fn: async () => {
+    // The first token works for the root listing, then is revoked.
+    const opts: LoginServerOptions = {
+      data: (r) => {
+        if (r.path.endsWith("/metadata")) {
+          return Response.json({ data: { keys: ["dir/"] } });
+        }
+        return r.token === "token-0"
+          ? DENIED()
+          : Response.json({ data: { keys: ["leaf"] } });
+      },
+    };
+    await withLoginServer(opts, "jwt-list", async (s, tokenPath) => {
+      const provider = vault.createProvider("l", k8sConfig(s.url, tokenPath));
+      assertEquals(await provider.list(), ["dir/leaf"]);
+      assertEquals(s.logins.length, 2);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "403 retry: concurrent 403s on the same token cause one re-login, not one each",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      data: (r) =>
+        r.token === "token-0"
+          ? DENIED()
+          : Response.json({ data: { data: { value: "v" } } }),
+    };
+    await withLoginServer(opts, "jwt-cc", async (s, tokenPath) => {
+      const provider = vault.createProvider("cc", k8sConfig(s.url, tokenPath));
+      // Both calls share the first login and are both denied. Whichever
+      // invalidates second finds a newer login in flight or cached and keeps it.
+      await Promise.all([provider.get("a"), provider.get("b")]);
+      assertEquals(s.logins.length, 2);
+      assertEquals(s.data.filter((d) => d.token === "token-1").length, 2);
+    });
+  },
+});
+
+// -- auto -------------------------------------------------------------------
+
+Deno.test({
+  name: "auto: logs in through kubernetes inside a pod",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-auto", async (s, tokenPath) => {
+      await withEnv(
+        { ...NO_TOKEN_ENV, KUBERNETES_SERVICE_HOST: "10.0.0.1" },
+        async () => {
+          const provider = vault.createProvider("auto", {
+            address: s.url,
+            auth: {
+              method: "auto",
+              role: `r-${crypto.randomUUID()}`,
+              tokenPath,
+            },
+          });
+          await provider.get("k");
+          assertEquals(s.logins[0].path, "/v1/auth/kubernetes/login");
+          assertEquals(s.data[0].token, "token-0");
+        },
+      );
+    });
+  },
+});
+
+Deno.test({
+  name: "auto: uses the token chain outside a pod or without a token file",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-auto2", async (s, tokenPath, dir) => {
+      const cases: [string | undefined, string][] = [
+        [undefined, tokenPath], // not in a pod
+        ["10.0.0.1", `${dir}/missing`], // in a pod, no mounted token
+      ];
+      for (const [host, path] of cases) {
+        await withEnv(
+          {
+            ...NO_TOKEN_ENV,
+            VAULT_TOKEN: "chain-token",
+            KUBERNETES_SERVICE_HOST: host,
+          },
+          async () => {
+            const provider = vault.createProvider("auto", {
+              address: s.url,
+              auth: {
+                method: "auto",
+                role: `r-${crypto.randomUUID()}`,
+                tokenPath: path,
+              },
+            });
+            await provider.get("k");
+          },
+        );
+      }
+      assertEquals(s.logins.length, 0);
+      assertEquals(s.data.map((d) => d.token), ["chain-token", "chain-token"]);
+    });
+  },
+});
+
+Deno.test({
+  name: "auto: a failed kubernetes login does not fall back to the token chain",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: () =>
+        Response.json({ errors: ["service account not authorized"] }, {
+          status: 403,
+        }),
+    };
+    await withLoginServer(opts, "jwt-auto3", async (s, tokenPath) => {
+      await withEnv(
+        {
+          ...NO_TOKEN_ENV,
+          VAULT_TOKEN: "chain-token",
+          KUBERNETES_SERVICE_HOST: "10.0.0.1",
+        },
+        async () => {
+          const provider = vault.createProvider("auto", {
+            address: s.url,
+            auth: {
+              method: "auto",
+              role: `r-${crypto.randomUUID()}`,
+              tokenPath,
+            },
+          });
+          const err = await assertRejects(() => provider.get("k"), Error);
+          assertEquals(
+            err.message.includes("service account not authorized"),
+            true,
+          );
+          // The hint for a dev workspace running in Kubernetes.
+          assertEquals(err.message.includes("set auth.method to token"), true);
+          assertEquals(s.data.length, 0);
+        },
+      );
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes: VAULT_TOKEN and ~/.vault-token are never consulted",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-noenv", async (s, tokenPath) => {
+      await withEnv({ VAULT_TOKEN: "stale-env-token" }, async () => {
+        const provider = vault.createProvider(
+          "k",
+          k8sConfig(s.url, tokenPath),
+        );
+        await provider.get("k");
+        assertEquals(s.data[0].token, "token-0");
+      });
+    });
+  },
+});
+
+// -- Client-side errors -----------------------------------------------------
+
+Deno.test({
+  name: "kubernetes: a missing token file fails before any request",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "unused", async (s, _tokenPath, dir) => {
+      const missing = `${dir}/no-such-token`;
+      const provider = vault.createProvider("m", k8sConfig(s.url, missing));
+      const err = await assertRejects(() => provider.get("k"), Error);
+      assertEquals(err.message.includes(missing), true);
+      assertEquals(err.message.includes("automountServiceAccountToken"), true);
+      assertEquals(s.logins.length + s.data.length, 0);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes: a login response without client_token is a clear error",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: () => Response.json({ auth: null, warnings: ["odd"] }),
+    };
+    await withLoginServer(opts, "jwt-notoken", async (s, tokenPath) => {
+      const provider = vault.createProvider("n", k8sConfig(s.url, tokenPath));
+      await assertRejects(
+        () => provider.get("k"),
+        Error,
+        "returned no auth.client_token",
+      );
+      assertEquals(s.data.length, 0);
+    });
+  },
+});
+
+// -- Redaction and spans ----------------------------------------------------
+
+Deno.test({
+  name: "otel: a login error echoing the JWT does not leak it",
+  sanitizeResources: false,
+  fn: async () => {
+    const jwt = "SA-JWT-CANARY-91ab";
+    const opts: LoginServerOptions = {
+      login: (_n, body) =>
+        Response.json({ errors: [`invalid jwt ${body.jwt}`] }, { status: 400 }),
+    };
+    await withLoginServer(opts, jwt, async (s, tokenPath) => {
+      let thrown: Error | undefined;
+      const config = k8sConfig(s.url, tokenPath);
+      const role = (config.auth as { role: string }).role;
+      const spans = await withSpans(async () => {
+        const provider = vault.createProvider("red", config);
+        thrown = await assertRejects(() => provider.get("k"), Error);
+      });
+      assertEquals(thrown?.message.includes(jwt), false);
+      assertEquals(
+        thrown?.message.startsWith(
+          `Vault kubernetes login failed (role: ${role}, mount: kubernetes): ` +
+            "invalid jwt [redacted]",
+        ),
+        true,
+      );
+      for (const sp of spans) {
+        assertEquals(spanText(sp).includes(jwt), false);
+      }
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "otel: the login span nests under the operation, with allow-listed attributes only",
+  sanitizeResources: false,
+  fn: async () => {
+    const jwt = "SA-JWT-CANARY-span";
+    const opts: LoginServerOptions = {
+      login: () =>
+        Response.json({
+          auth: {
+            client_token: "CLIENT-TOKEN-CANARY",
+            accessor: "ACCESSOR-CANARY",
+            lease_duration: LEASE_SECONDS,
+          },
+        }),
+    };
+    await withLoginServer(opts, jwt, async (s, tokenPath) => {
+      const config = k8sConfig(s.url, tokenPath);
+      const role = (config.auth as { role: string }).role;
+      const spans = await withSpans(async () => {
+        const provider = vault.createProvider("spans", config);
+        await provider.get("k");
+        await provider.get("k2");
+      });
+      const logins = spans.filter((sp) => sp.name === "Vault login");
+      // The second get hits the cache, which emits no span.
+      assertEquals(logins.length, 1);
+      const login = logins[0];
+      assertEquals(attrKeys(login), [
+        "rpc.method",
+        "rpc.service",
+        "rpc.system",
+        "vault.auth_method",
+        "vault.auth_mount",
+        "vault.auth_role",
+        "vault.name",
+      ]);
+      assertEquals(login.attributes["vault.auth_method"], "kubernetes");
+      assertEquals(login.attributes["vault.auth_mount"], "kubernetes");
+      assertEquals(login.attributes["vault.auth_role"], role);
+      const get = spans.find((sp) =>
+        sp.name === "Vault get" && sp.attributes["vault.secret_key"] === "k"
+      );
+      assertEquals(
+        login.parentSpanContext?.spanId,
+        get?.spanContext().spanId,
+      );
+      for (const sp of spans) {
+        const text = spanText(sp);
+        for (const canary of [jwt, "CLIENT-TOKEN-CANARY", "ACCESSOR-CANARY"]) {
+          assertEquals(text.includes(canary), false, `${canary} in ${sp.name}`);
+        }
+      }
+    });
+  },
+});
+
+// -- Address and TLS --------------------------------------------------------
+
+Deno.test({
+  name: "address: VAULT_ADDR is used when address is unset",
+  sanitizeResources: false,
+  fn: async () => {
+    const s = startLoginServer();
+    try {
+      await withEnv({ VAULT_ADDR: `${s.url}/` }, async () => {
+        const provider = vault.createProvider("env", { token: "t" });
+        assertEquals(await provider.get("k"), "the-secret");
+      });
+      assertEquals(s.data[0].path, "/v1/secret/data/k");
+    } finally {
+      await s.server.shutdown();
+    }
+  },
+});
+
+Deno.test("address: config address wins over VAULT_ADDR", async () => {
+  await withEnv({ VAULT_ADDR: "not a url" }, () => {
+    // Would throw if VAULT_ADDR were consulted.
+    vault.createProvider("cfg", {
+      address: "https://vault.example.com",
+      token: "t",
+    });
+    return Promise.resolve();
+  });
+});
+
+Deno.test("address: an invalid VAULT_ADDR is rejected", async () => {
+  await withEnv({ VAULT_ADDR: "not a url" }, () => {
+    assertThrows(
+      () => vault.createProvider("bad", { token: "t" }),
+      Error,
+      "VAULT_ADDR is not a valid URL",
+    );
+    return Promise.resolve();
+  });
+});
+
+Deno.test("caCertPath: an unreadable file fails at createProvider", () => {
+  assertThrows(
+    () =>
+      vault.createProvider("ca", {
+        address: "https://vault.example.com",
+        token: "t",
+        caCertPath: ".test-tmp/does-not-exist.pem",
+      }),
+    Error,
+    'Cannot read caCertPath ".test-tmp/does-not-exist.pem"',
+  );
+});
+
+/** Generates a CA and a localhost leaf certificate signed by it. */
+async function generateCerts(dir: string): Promise<void> {
+  const run = async (args: string[]) => {
+    const out = await new Deno.Command("openssl", {
+      args,
+      cwd: dir,
+      // A clean env: Deno refuses to spawn with an inherited LD_LIBRARY_PATH
+      // (Nix shells set it) unless --allow-run is unscoped.
+      clearEnv: true,
+      env: { PATH: Deno.env.get("PATH") ?? "" },
+      stdout: "null",
+      stderr: "piped",
+    }).output();
+    if (!out.success) {
+      throw new Error(
+        `openssl ${args[0]} failed: ${new TextDecoder().decode(out.stderr)}`,
+      );
+    }
+  };
+  await run([
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-keyout",
+    "ca.key",
+    "-out",
+    "ca.pem",
+    "-days",
+    "1",
+    "-subj",
+    "/CN=test-ca",
+  ]);
+  await run([
+    "req",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-keyout",
+    "leaf.key",
+    "-out",
+    "leaf.csr",
+    "-subj",
+    "/CN=localhost",
+  ]);
+  await Deno.writeTextFile(
+    `${dir}/ext.cnf`,
+    "subjectAltName=DNS:localhost\n",
+  );
+  await run([
+    "x509",
+    "-req",
+    "-in",
+    "leaf.csr",
+    "-CA",
+    "ca.pem",
+    "-CAkey",
+    "ca.key",
+    "-CAcreateserial",
+    "-out",
+    "leaf.pem",
+    "-days",
+    "1",
+    "-extfile",
+    "ext.cnf",
+  ]);
+}
+
+Deno.test({
+  name: "caCertPath: login and data requests trust the private CA",
+  sanitizeResources: false,
+  fn: async () => {
+    const dir = await makeTestDir();
+    let server: Deno.HttpServer | undefined;
+    try {
+      await generateCerts(dir);
+      const tokenPath = await writeJwt(dir, "jwt-tls");
+      let logins = 0;
+      server = Deno.serve({
+        port: 0,
+        onListen() {},
+        cert: await Deno.readTextFile(`${dir}/leaf.pem`),
+        key: await Deno.readTextFile(`${dir}/leaf.key`),
+      }, (req) => {
+        if (new URL(req.url).pathname.startsWith("/v1/auth/")) {
+          logins++;
+          return Response.json({
+            auth: { client_token: "tls-token", lease_duration: LEASE_SECONDS },
+          });
+        }
+        return Response.json({ data: { data: { value: "over-tls" } } });
+      });
+      const url = `https://localhost:${(server.addr as Deno.NetAddr).port}`;
+      const withoutCa = vault.createProvider(
+        "tls0",
+        k8sConfig(url, tokenPath),
+      );
+      await assertRejects(
+        () => withoutCa.get("k"),
+        Error,
+        "Vault login request failed",
+      );
+
+      const provider = vault.createProvider("tls", {
+        ...k8sConfig(url, tokenPath),
+        caCertPath: `${dir}/ca.pem`,
+      });
+      assertEquals(await provider.get("k"), "over-tls");
+      assertEquals(logins, 1);
+    } finally {
+      await server?.shutdown();
+      await Deno.remove(dir, { recursive: true });
     }
   },
 });

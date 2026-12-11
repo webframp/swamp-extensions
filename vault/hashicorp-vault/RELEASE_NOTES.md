@@ -1,33 +1,39 @@
-## 2026.11.10.1
+## 2026.12.11.1
 
-**Changed:** Bump @opentelemetry/api 1.9.1 → 1.10.0
+**Added:** Kubernetes authentication. With `auth.method: kubernetes` the
+provider logs in to Vault with the pod's service-account token
+(`/v1/auth/<mount>/login`), uses the Vault token it gets back, and logs in again
+before that token expires or when Vault rejects it with a 403.
+`auth.method:
+jwt` does the same through the `jwt` auth method, for clusters
+that use Kubernetes as an OIDC provider. Configure `role`, and optionally
+`mount`, `tokenPath` (default: the kubelet's token path) and `namespace` (the
+auth mount's Enterprise namespace). The token file is re-read on every login, so
+a rotated token is picked up.
 
-## 2026.11.03.1
+**Added:** `auth.method: auto` logs in through Kubernetes when
+`KUBERNETES_SERVICE_HOST` is set and the token file is readable, and uses the
+existing token chain otherwise, so one committed vault config works on a laptop
+and in a pod. It is opt-in. A failed Kubernetes login under `auto` is reported
+as an error, never retried with `VAULT_TOKEN` or `~/.vault-token`.
 
-**Changed:** Bump zod 4.6.5 → 4.6.7
+**Added:** `caCertPath` trusts a private CA for every request, including logins,
+without the process-wide `DENO_CERT`.
 
-## 2026.10.21.1
+**Added:** `address` may be left out; the provider then reads `VAULT_ADDR`. The
+README already said this worked, but `address` was required and `VAULT_ADDR` was
+never read.
 
-**Changed:** The README's configuration example no longer shows a literal
-`token:` in the vault config. A new Authentication section leads with
-`vault login`, which stores the token in `~/.vault-token` where the provider
-reads it, and warns against putting a literal token in the config or relying on
-`VAULT_TOKEN`. The `token` config field description and the "No Vault token
-found" error message now say the same; the error text changed, so update
-anything that matches on its old wording.
+**Added:** A `Vault login` span with `vault.auth_method`, `vault.auth_mount` and
+`vault.auth_role`, and `vault.auth_relogin` on a request that a 403 made log in
+again. The service-account JWT and the Vault token are never recorded, and the
+JWT is stripped from login error messages.
 
-**Fixed:** Tracing spans reported a stale instrumentation version
-(`2026.08.20.1`) instead of the published version. The tracer version now
-matches `manifest.yaml`, and a test fails if the two drift apart again (the
-`test` task in `deno.json` now grants read access to `manifest.yaml` for it).
+**Changed:** A config with a top-level `token` and `auth.method` of
+`kubernetes`, `jwt` or `auto` is rejected rather than letting one silently win.
 
-**Fixed:** The model-definition example used `{{ vault('hashi', ...) }}`, which
-is not swamp syntax and never resolved to the secret: swamp rejects a literal
-value for an argument marked sensitive, and passes it through as literal text to
-one that is not. It now uses `${{ vault.get("hashi", "...") }}`. The
-`swamp vault read-secret
---force` example now warns that it prints the plaintext
-value.
-
-**Upgrade note:** The token resolution order is unchanged (config `token`, then
-`VAULT_TOKEN`, then `~/.vault-token`), so existing setups keep working.
+**Upgrade note:** No change for existing configs. Without an `auth` block the
+provider authenticates exactly as before, and a config with `address` set
+behaves as before. See the README's "Kubernetes authentication" section for the
+Vault role (`token_type=batch`, a short `token_ttl`) and the projected token
+with audience `vault` that it recommends.

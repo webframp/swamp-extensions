@@ -3,7 +3,10 @@
  *
  * Connects to a HashiCorp Vault server via the HTTP API and exposes
  * KV v1 and KV v2 secrets engines through the standard swamp vault
- * interface. Supports custom mount paths and Vault Enterprise namespaces.
+ * interface. Supports custom mount paths, Vault Enterprise namespaces, and
+ * three ways to authenticate: a static token (the default), and a login with
+ * a Kubernetes service-account JWT through the `kubernetes` or `jwt` auth
+ * method.
  *
  * @module
  */
@@ -26,9 +29,66 @@ interface VaultProviderInstance {
   getName(): string;
 }
 
+/** Where the kubelet mounts a pod's service-account token by default. */
+const DEFAULT_SA_TOKEN_PATH =
+  "/var/run/secrets/kubernetes.io/serviceaccount/token";
+
+/**
+ * Validates a mount path the way {@link assertSafeKey} validates a key. The
+ * auth mount goes straight into `/v1/auth/<mount>/login`, so a `..` segment
+ * would send the service-account JWT to an arbitrary Vault API path.
+ */
+const SafeMountSchema = z.string().min(1).superRefine((mount, ctx) => {
+  if (mount.startsWith("/")) {
+    ctx.addIssue({
+      code: "custom",
+      message: `auth.mount must be relative, got "${mount}"`,
+    });
+    return;
+  }
+  for (const segment of mount.split("/")) {
+    if (segment === "" || segment === "." || segment === "..") {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          `auth.mount must not contain empty, "." or ".." path segments, got "${mount}"`,
+      });
+      return;
+    }
+  }
+});
+
+const LoginAuthFields = {
+  role: z.string().min(1).describe(
+    "Vault role to log in as. Bind it to the pod's service account name and " +
+      "namespace on the Vault side.",
+  ),
+  mount: SafeMountSchema.optional().describe(
+    'Auth method mount path. Defaults to "kubernetes" for method kubernetes ' +
+      'and auto, and to "jwt" for method jwt.',
+  ),
+  tokenPath: z.string().min(1).default(DEFAULT_SA_TOKEN_PATH).describe(
+    "File holding the service-account JWT. Re-read on every login, because " +
+      "the kubelet rotates it. Point it at a projected token with audience " +
+      '"vault" rather than the default token.',
+  ),
+  namespace: z.string().optional().describe(
+    "Vault Enterprise namespace of the auth mount. Defaults to the top-level " +
+      "namespace.",
+  ),
+};
+
+const AuthSchema = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("token") }),
+  z.object({ method: z.literal("kubernetes"), ...LoginAuthFields }),
+  z.object({ method: z.literal("jwt"), ...LoginAuthFields }),
+  z.object({ method: z.literal("auto"), ...LoginAuthFields }),
+]);
+
 const ConfigSchema = z.object({
-  address: z.string().url().describe(
-    "Vault server address (e.g., https://vault.example.com:8200)",
+  address: z.string().url().optional().describe(
+    "Vault server address (e.g., https://vault.example.com:8200). Falls back " +
+      "to the VAULT_ADDR environment variable when unset.",
   ),
   token: z.string().optional().describe(
     "Vault authentication token. Leave this unset and run `vault login`, which " +
@@ -44,7 +104,38 @@ const ConfigSchema = z.object({
   namespace: z.string().optional().describe(
     "Vault namespace (Enterprise only)",
   ),
+  auth: AuthSchema.optional().describe(
+    'How to authenticate. Omit it, or use method "token", for the token ' +
+      'chain. "kubernetes" and "jwt" log in with a service-account JWT. ' +
+      '"auto" logs in through kubernetes when running in a pod and uses the ' +
+      "token chain otherwise.",
+  ),
+  caCertPath: z.string().min(1).optional().describe(
+    "PEM file of the CA that signed the Vault server certificate, for a Vault " +
+      "behind a private CA. Used for every request, including login.",
+  ),
+}).superRefine((config, ctx) => {
+  // A token next to a login method would either silently win or silently
+  // lose. Neither is what the person who wrote both meant.
+  if (
+    config.token !== undefined && config.auth?.method !== undefined &&
+    config.auth.method !== "token"
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["token"],
+      message:
+        `token cannot be combined with auth.method "${config.auth.method}"; ` +
+        "remove one of them",
+    });
+  }
 });
+
+type ParsedConfig = z.infer<typeof ConfigSchema>;
+type LoginAuth = Exclude<
+  NonNullable<ParsedConfig["auth"]>,
+  { method: "token" }
+>;
 
 /**
  * Resolve the Vault token using the standard credential chain:
@@ -122,7 +213,7 @@ function encodeKeyPath(key: string): string {
  */
 async function vaultFetch(
   url: string,
-  init: RequestInit,
+  init: VaultRequestInit,
   operation: string,
   key?: string,
 ): Promise<Response> {
@@ -137,6 +228,320 @@ async function vaultFetch(
       { cause },
     );
   }
+}
+
+/** Resolves the server address from config, falling back to VAULT_ADDR. */
+function resolveAddress(configAddress: string | undefined): string {
+  const address = configAddress ?? Deno.env.get("VAULT_ADDR");
+  if (!address) {
+    throw new Error(
+      "No Vault address found. Set 'address' in the vault config, or set " +
+        "the VAULT_ADDR environment variable.",
+    );
+  }
+  if (
+    configAddress === undefined && !z.string().url().safeParse(address).success
+  ) {
+    throw new Error(`VAULT_ADDR is not a valid URL: "${address}"`);
+  }
+  return address.replace(/\/$/, "");
+}
+
+/** `fetch` options, plus Deno's per-request client for a private CA. */
+type VaultRequestInit = RequestInit & { client?: Deno.HttpClient };
+
+/** Builds the HTTP client that trusts `caCertPath`, read once per provider. */
+function createCaClient(caCertPath: string): Deno.HttpClient {
+  let pem: string;
+  try {
+    pem = Deno.readTextFileSync(caCertPath);
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`Cannot read caCertPath "${caCertPath}": ${reason}`, {
+      cause,
+    });
+  }
+  return Deno.createHttpClient({ caCerts: [pem] });
+}
+
+/**
+ * Supplies the token each request sends.
+ *
+ * A static token never changes. A login token is fetched lazily, because the
+ * vault contract makes `createProvider` synchronous and a login is an HTTP
+ * call, and it is replaced when it nears expiry or Vault rejects it.
+ */
+interface Authenticator {
+  getToken(): Promise<string>;
+  /** Drop the cached token so the next getToken() logs in again. No-op for static tokens. */
+  invalidate(token: string): void;
+  readonly refreshable: boolean;
+}
+
+function staticAuthenticator(token: string): Authenticator {
+  return {
+    getToken: () => Promise.resolve(token),
+    invalidate: () => {},
+    refreshable: false,
+  };
+}
+
+interface CachedLogin {
+  token?: string;
+  /** Epoch ms after which the token is replaced before use. */
+  refreshAt: number;
+  inflight?: Promise<string>;
+}
+
+/**
+ * Login tokens, keyed by the identity that obtained them.
+ *
+ * Module scope rather than provider scope: swamp constructs a provider more
+ * than once per process. Measured on swamp 20261210.144127.0, a single
+ * `swamp model method run` resolving two `vault.get` expressions on each of
+ * two vaults called `createProvider` twice per vault, so a cache on the
+ * provider would log in twice. Two vault entries that log in as the same
+ * identity can share a token safely, so the vault name is not part of
+ * the key. Nothing here outlives the process.
+ */
+const loginCache = new Map<string, CachedLogin>();
+
+/** Longest a token is replaced ahead of its expiry. */
+const MAX_REFRESH_MARGIN_MS = 60_000;
+
+/**
+ * When to replace a token Vault issued for `leaseSeconds`.
+ *
+ * The margin is the smaller of a minute and a fifth of the lease, so a short
+ * lease is still used for most of its life instead of prompting a login on
+ * every call. A lease of zero never expires.
+ */
+function refreshAt(issuedAt: number, leaseSeconds: number): number {
+  if (leaseSeconds <= 0) return Number.POSITIVE_INFINITY;
+  const leaseMs = leaseSeconds * 1000;
+  return issuedAt + leaseMs - Math.min(MAX_REFRESH_MARGIN_MS, 0.2 * leaseMs);
+}
+
+interface LoginOptions {
+  /** The method the login runs as, after `auto` has been decided. */
+  method: "kubernetes" | "jwt";
+  /** True when `auto` chose this login, for the error hint. */
+  chosenByAuto: boolean;
+  role: string;
+  mount: string;
+  tokenPath: string;
+  namespace?: string;
+  baseUrl: string;
+  client?: Deno.HttpClient;
+}
+
+/**
+ * Exchanges the service-account JWT for a Vault token.
+ *
+ * The JWT is read from disk on every call: since Kubernetes 1.21 it is a bound
+ * token the kubelet rotates, and a cached copy eventually expires.
+ */
+async function login(
+  opts: LoginOptions,
+): Promise<{ token: string; leaseSeconds: number }> {
+  let jwt: string;
+  try {
+    jwt = (await Deno.readTextFile(opts.tokenPath)).trim();
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(
+      `Vault ${opts.method} login: cannot read the service account token at ` +
+        `${opts.tokenPath}: ${reason}. Check that the pod mounts it ` +
+        "(automountServiceAccountToken, or the projected volume behind " +
+        "auth.tokenPath).",
+      { cause },
+    );
+  }
+  if (!jwt) {
+    throw new Error(
+      `Vault ${opts.method} login: the service account token at ` +
+        `${opts.tokenPath} is empty`,
+    );
+  }
+
+  const context = `role: ${opts.role}, mount: ${opts.mount}`;
+  const hint = opts.chosenByAuto
+    ? " auth.method auto chose a Kubernetes login because this process runs " +
+      "in a pod. If you meant to use a token from `vault login`, set " +
+      "auth.method to token."
+    : "";
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (opts.namespace) headers["X-Vault-Namespace"] = opts.namespace;
+
+  let response: Response;
+  try {
+    response = await vaultFetch(
+      `${opts.baseUrl}/v1/auth/${opts.mount}/login`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ role: opts.role, jwt }),
+        client: opts.client,
+      },
+      "login",
+    );
+  } catch (err) {
+    throw new Error(redactSecret((err as Error).message, [jwt]), {
+      cause: err,
+    });
+  }
+
+  const body = await response.text();
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed.errors?.length) detail = parsed.errors.join(", ");
+    } catch {
+      // Use the status line
+    }
+    // The JWT is a Kubernetes credential. A server that quotes it back in an
+    // error would otherwise put it in a message the host publishes.
+    throw new Error(
+      redactSecret(
+        `Vault ${opts.method} login failed (${context}): ${detail}.${hint}`,
+        [jwt],
+      ),
+    );
+  }
+
+  let auth: { client_token?: unknown; lease_duration?: unknown } | undefined;
+  try {
+    auth = JSON.parse(body)?.auth;
+  } catch {
+    auth = undefined;
+  }
+  if (typeof auth?.client_token !== "string" || auth.client_token === "") {
+    throw new Error(
+      `Vault ${opts.method} login returned no auth.client_token (${context})`,
+    );
+  }
+  const lease = typeof auth.lease_duration === "number"
+    ? auth.lease_duration
+    : 0;
+  return { token: auth.client_token, leaseSeconds: lease };
+}
+
+/**
+ * An authenticator that logs in on first use and shares the result.
+ *
+ * Concurrent callers await one in-flight login. A failed login is never
+ * cached, so a transient error does not poison a long-lived provider.
+ */
+function loginAuthenticator(
+  opts: LoginOptions,
+  spanAttrs: VaultSpanAttributes,
+): Authenticator {
+  const cacheKey = [
+    opts.baseUrl,
+    opts.namespace ?? "",
+    opts.mount,
+    opts.role,
+    opts.tokenPath,
+    opts.method,
+  ].join("|");
+
+  const getToken = (): Promise<string> => {
+    const cached = loginCache.get(cacheKey);
+    if (cached?.token !== undefined && Date.now() < cached.refreshAt) {
+      return Promise.resolve(cached.token);
+    }
+    if (cached?.inflight) return cached.inflight;
+
+    const inflight = withVaultSpan("Vault login", spanAttrs, () => login(opts))
+      .then(
+        ({ token, leaseSeconds }) => {
+          loginCache.set(cacheKey, {
+            token,
+            refreshAt: refreshAt(Date.now(), leaseSeconds),
+          });
+          return token;
+        },
+        (err) => {
+          if (loginCache.get(cacheKey)?.inflight === inflight) {
+            loginCache.delete(cacheKey);
+          }
+          throw err;
+        },
+      );
+    loginCache.set(cacheKey, { refreshAt: 0, inflight });
+    return inflight;
+  };
+
+  return {
+    getToken,
+    invalidate: (token: string) => {
+      // Another caller may already have logged in again; keep its token.
+      if (loginCache.get(cacheKey)?.token === token) {
+        loginCache.delete(cacheKey);
+      }
+    },
+    refreshable: true,
+  };
+}
+
+/** True when this process looks like it runs in a pod with a readable SA token. */
+function inKubernetesPod(tokenPath: string): boolean {
+  if (!Deno.env.get("KUBERNETES_SERVICE_HOST")) return false;
+  try {
+    Deno.openSync(tokenPath, { read: true }).close();
+    return Deno.statSync(tokenPath).isFile;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Picks the authenticator for a config. `auto` is decided here, once: in a pod
+ * with a readable token it logs in, otherwise it uses the token chain. A
+ * failed login under `auto` is reported, never retried with the token chain,
+ * because a silent fallback hides a misconfigured role.
+ */
+function createAuthenticator(
+  name: string,
+  parsed: ParsedConfig,
+  baseUrl: string,
+  client: Deno.HttpClient | undefined,
+): Authenticator {
+  const auth = parsed.auth;
+  if (auth === undefined || auth.method === "token") {
+    return staticAuthenticator(resolveToken(parsed.token));
+  }
+  if (auth.method === "auto" && !inKubernetesPod(auth.tokenPath)) {
+    return staticAuthenticator(resolveToken(parsed.token));
+  }
+
+  const loginAuth: LoginAuth = auth;
+  const method = loginAuth.method === "jwt" ? "jwt" : "kubernetes";
+  const mount = loginAuth.mount ?? method;
+  return loginAuthenticator(
+    {
+      method,
+      chosenByAuto: loginAuth.method === "auto",
+      role: loginAuth.role,
+      mount,
+      tokenPath: loginAuth.tokenPath,
+      namespace: loginAuth.namespace ?? parsed.namespace,
+      baseUrl,
+      client,
+    },
+    {
+      [Attr.VAULT_NAME]: name,
+      [Attr.RPC_SYSTEM]: "vault",
+      [Attr.RPC_SERVICE]: "@webframp/hashicorp-vault",
+      [Attr.RPC_METHOD]: "login",
+      [Attr.VAULT_AUTH_METHOD]: method,
+      [Attr.VAULT_AUTH_MOUNT]: mount,
+      [Attr.VAULT_AUTH_ROLE]: loginAuth.role,
+    },
+  );
 }
 
 /**
@@ -156,10 +561,13 @@ export const vault = {
     config: Record<string, unknown>,
   ): VaultProviderInstance => {
     const parsed = ConfigSchema.parse(config);
-    const baseUrl = parsed.address.replace(/\/$/, "");
-    const token = resolveToken(parsed.token);
+    const baseUrl = resolveAddress(parsed.address);
+    const client = parsed.caCertPath
+      ? createCaClient(parsed.caCertPath)
+      : undefined;
+    const auth = createAuthenticator(name, parsed, baseUrl, client);
 
-    const headers = (): Record<string, string> => {
+    const headers = (token: string): Record<string, string> => {
       const h: Record<string, string> = {
         "X-Vault-Token": token,
         "Content-Type": "application/json",
@@ -168,6 +576,35 @@ export const vault = {
         h["X-Vault-Namespace"] = parsed.namespace;
       }
       return h;
+    };
+
+    /**
+     * Sends a data request with the current token. A 403 on a login token logs
+     * in again and retries exactly once: the token may have expired or been
+     * revoked. A 403 is also a policy denial, so a second one is returned for
+     * `handleResponse` to report. Vault rejects a 403 before writing anything,
+     * so replaying a `put` is safe.
+     */
+    const authedFetch = async (
+      url: string,
+      init: RequestInit,
+      operation: string,
+      key?: string,
+    ): Promise<Response> => {
+      const send = async (token: string) =>
+        await vaultFetch(
+          url,
+          { ...init, headers: headers(token), client },
+          operation,
+          key,
+        );
+      const token = await auth.getToken();
+      const response = await send(token);
+      if (response.status !== 403 || !auth.refreshable) return response;
+      await response.body?.cancel();
+      auth.invalidate(token);
+      recordCount(Attr.VAULT_AUTH_RELOGIN, true);
+      return await send(await auth.getToken());
     };
 
     const buildPath = (key: string, operation: "data" | "metadata"): string => {
@@ -235,12 +672,7 @@ export const vault = {
           spanAttributes("get", key),
           async () => {
             const url = buildPath(key, "data");
-            const response = await vaultFetch(
-              url,
-              { headers: headers() },
-              "get",
-              key,
-            );
+            const response = await authedFetch(url, {}, "get", key);
             const data = (await handleResponse(response, "get", key)) as {
               data: { data?: Record<string, unknown>; value?: string };
             };
@@ -297,13 +729,9 @@ export const vault = {
               ),
             ];
 
-            const response = await vaultFetch(
+            const response = await authedFetch(
               url,
-              {
-                method: "POST",
-                headers: headers(),
-                body: JSON.stringify(body),
-              },
+              { method: "POST", body: JSON.stringify(body) },
               "put",
               key,
             );
@@ -343,9 +771,9 @@ export const vault = {
               "Vault LIST",
               { ...spanAttributes("list"), [Attr.VAULT_LIST_DEPTH]: depth },
               async () => {
-                const response = await vaultFetch(
+                const response = await authedFetch(
                   `${path}?list=true`,
-                  { method: "LIST", headers: headers() },
+                  { method: "LIST" },
                   "list",
                 );
 
