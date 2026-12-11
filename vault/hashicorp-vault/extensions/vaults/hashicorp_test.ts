@@ -3087,7 +3087,10 @@ Deno.test({
   sanitizeResources: false,
   fn: async () => {
     const cases: [string, string, boolean][] = [
-      ["https://vault.example.com/v1/x", "https://vault.example.com", true],
+      // Same host, http to https: the hint, without naming a path to drop.
+      ["https://localhost/vault/v1/x", "https://localhost", true],
+      // Another host over plain http could be injected: named, not endorsed.
+      ["https://vault.example.com/v1/x", "https://vault.example.com", false],
       ["javascript:alert(1)", "another location", false],
       ["/v1/secret/data/k/", "", false], // same origin: no https hint
     ];
@@ -3106,10 +3109,46 @@ Deno.test({
           `${location}: ${err.message}`,
         );
         assertEquals(err.message.includes("null"), false, location);
-        assertEquals(err.message.includes("set address to"), hint, location);
+        assertEquals(err.message.includes("change address to"), hint, location);
       } finally {
         await r.server.shutdown();
       }
+    }
+  },
+});
+
+Deno.test({
+  name: "redirects: no https hint for a 301 that starts on https",
+  sanitizeResources: false,
+  fn: async () => {
+    const dir = await makeTestDir();
+    let server: Deno.HttpServer | undefined;
+    try {
+      await generateCerts(dir);
+      server = Deno.serve({
+        port: 0,
+        onListen() {},
+        cert: await Deno.readTextFile(`${dir}/leaf.pem`),
+        key: await Deno.readTextFile(`${dir}/leaf.key`),
+      }, () =>
+        new Response(null, {
+          status: 301,
+          headers: { Location: "https://localhost/elsewhere" },
+        }));
+      const provider = vault.createProvider("h301", {
+        address: `https://localhost:${(server.addr as Deno.NetAddr).port}`,
+        token: "t",
+        caCertPath: `${dir}/ca.pem`,
+      });
+      const err = await assertRejects(() => provider.get("k"), Error);
+      assertEquals(
+        err.message.includes("301 redirect to https://localhost"),
+        true,
+      );
+      assertEquals(err.message.includes("change address to"), false);
+    } finally {
+      await server?.shutdown();
+      await Deno.remove(dir, { recursive: true });
     }
   },
 });

@@ -295,9 +295,14 @@ async function vaultFetch(
       try {
         const next = new URL(location, current);
         if (next.origin !== "null") target = next.origin;
-        if (current.protocol === "http:" && next.protocol === "https:") {
-          hint = " The server is moving you to https: set address to " +
-            `${next.origin}.`;
+        // Only for the same host: a plain-http response is unauthenticated,
+        // so a cross-host target could be injected and is not endorsed.
+        if (
+          current.protocol === "http:" && next.protocol === "https:" &&
+          next.hostname === current.hostname
+        ) {
+          hint = " The server is moving you to https: change address to " +
+            "https://, keeping its host and path.";
         }
       } catch {
         // Keep the generic wording.
