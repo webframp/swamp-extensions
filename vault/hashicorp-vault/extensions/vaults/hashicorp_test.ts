@@ -21,6 +21,7 @@ import { AsyncLocalStorageContextManager } from "npm:@opentelemetry/context-asyn
 import { assertVaultExportConformance } from "@swamp-club/swamp-testing";
 import { z } from "npm:zod@4.6.7";
 import { vault } from "./hashicorp.ts";
+import { defaultTokenPathFor } from "./_lib/cluster_dns.ts";
 
 // ---------------------------------------------------------------------------
 // Export conformance tests
@@ -2700,10 +2701,48 @@ Deno.test("plain-http warning: no warning for https, loopback, or a projected to
   });
 });
 
-// `auto` inside a pod reaches the warning through the same line as
-// `kubernetes` (createAuthenticator, once `auto` has chosen a login). A test
-// cannot put it there: the warning fires only for the kubelet's own token path,
-// and `auto` only logs in when that file exists, which it does not here.
+Deno.test("plain-http warning: auto inside a pod warns for the default token", async () => {
+  // The kubelet's token file cannot exist here, so a fixture stands in for it:
+  // `auto` needs the file to choose a login, and the warning needs the path to
+  // be the default one.
+  const dir = await makeTestDir();
+  const saved = defaultTokenPathFor.warning;
+  try {
+    const tokenPath = await writeJwt(dir, "jwt-auto-pod");
+    defaultTokenPathFor.warning = tokenPath;
+    await withEnv(
+      { ...NO_PROXY_ENV, KUBERNETES_SERVICE_HOST: "10.0.0.1" },
+      () => {
+        const config = {
+          address: `http://vault-${crypto.randomUUID()}.example.com`,
+          auth: { method: "auto", role: "r", tokenPath },
+        };
+        const warnings = captureWarnings(() => {
+          vault.createProvider("auto-pod", config);
+        });
+        assertEquals(warnings.length, 1);
+        // Outside a pod the same config uses the token chain: no warning.
+        return withEnv(
+          { KUBERNETES_SERVICE_HOST: undefined, VAULT_TOKEN: "t" },
+          () => {
+            const outside = captureWarnings(() => {
+              vault.createProvider("auto-out", {
+                ...config,
+                address: `http://vault-${crypto.randomUUID()}.example.com`,
+              });
+            });
+            assertEquals(outside, []);
+            return Promise.resolve();
+          },
+        );
+      },
+    );
+  } finally {
+    defaultTokenPathFor.warning = saved;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("plain-http warning: the token chain never warns", async () => {
   await withEnv(
     { KUBERNETES_SERVICE_HOST: undefined, VAULT_TOKEN: "t" },

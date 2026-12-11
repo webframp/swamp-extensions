@@ -190,6 +190,14 @@ export function isClusterLocalHost(
 }
 
 /**
+ * The default token path the plain-http warning compares against. Always
+ * {@link DEFAULT_SA_TOKEN_PATH} in use; a test points it at a fixture to reach
+ * the `auto`-in-pod branch, which needs that file to exist. Not part of the
+ * vault provider's interface.
+ */
+export const defaultTokenPathFor = { warning: DEFAULT_SA_TOKEN_PATH };
+
+/**
  * True when `tokenPath` names the kubelet's default token: as written, through
  * `/run` (which `/var/run` usually links to), through the `..data` directory
  * the kubelet's symlinks point into, or with redundant `//` and `/./`
@@ -198,7 +206,7 @@ export function isClusterLocalHost(
  */
 export function isDefaultTokenPath(
   tokenPath: string,
-  defaultPath = DEFAULT_SA_TOKEN_PATH,
+  defaultPath = defaultTokenPathFor.warning,
 ): boolean {
   const normalize = (p: string) =>
     p.replace(/\/{2,}/g, "/")
