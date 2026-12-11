@@ -96,7 +96,9 @@ vaults:
 `.`. Anything else (`..`, `%2e`, `\`, `?`, `#`) is rejected, because the mount
 goes into the login URL and could otherwise send the token to another Vault API.
 Unknown fields in `auth` are rejected too, so a misspelled `tokenPath` cannot
-silently fall back to the default token.
+silently fall back to the default token. Under `method: token` the login fields
+(`role`, `mount`, `tokenPath`, `namespace`, `loginTimeoutSeconds`) are accepted
+and ignored.
 
 Or with the CLI:
 
@@ -132,8 +134,10 @@ in-cluster runners. It misfires in development environments that themselves run
 in Kubernetes (Coder workspaces, devcontainers on a cluster): they set
 `KUBERNETES_SERVICE_HOST` and mount a service-account token, so a developer who
 ran `vault login` there gets a Kubernetes login instead, which fails unless
-their service account is bound to the role. Set `auth.method: token` in that
-environment.
+their service account is bound to the role. In that environment, change
+`auth.method` to `token` in the vault config. The other `auth` fields may stay:
+under `token` they are accepted and ignored, so switching back is a one-word
+edit.
 
 ### Vault setup
 
@@ -196,13 +200,16 @@ cleartext.
 - A failed login is not remembered, so the next read tries again.
 - The token is replaced before it expires: a minute before, or a fifth of its
   lease before when the lease is shorter than five minutes. A `lease_duration`
-  of 0 never expires. If that early refresh fails, the old token keeps being
-  used, with another login tried every five seconds, until it actually expires.
+  of 0 never expires. Requests keep using the old token while the refresh runs,
+  so a slow login does not delay them. If the refresh fails, the old token stays
+  in use, with another login tried every five seconds, until it actually
+  expires.
 - A 403 on a request made with a login token logs in again and retries that
   request once. A second 403 (usually a policy denial) is reported as is.
 - Login tokens are shared within one process by every vault entry that logs in
-  as the same identity (address, auth namespace, mount, role, token path, auth
-  method).
+  with the same settings (address, auth namespace, mount, role, token path, auth
+  method, `caCertPath` and `loginTimeoutSeconds`), so an entry never inherits a
+  login made with another entry's CA or timeout.
 
 ## Usage
 
@@ -334,8 +341,7 @@ at ... is empty" means the file exists but holds nothing.
 
 **"Vault kubernetes login failed (role: ..., mount: ...): ..."** Vault rejected
 the login, and the text after the colon is Vault's own error. A
-`permission
-denied` or `service account name not authorized` error usually means
+`permission denied` or `service account name not authorized` error usually means
 the role's `bound_service_account_names` or `bound_service_account_namespaces`
 do not match the pod, or its `audience` does not match the projected token's. An
 `invalid role name` error means the role does not exist on that mount. A message

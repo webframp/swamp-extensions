@@ -68,25 +68,22 @@ Deno.test("createProvider throws on missing address", () => {
   }
 });
 
-Deno.test("createProvider throws on missing token when no env or file", () => {
-  const originalToken = Deno.env.get("VAULT_TOKEN");
-  const originalHome = Deno.env.get("HOME");
-  Deno.env.delete("VAULT_TOKEN");
-  // Point HOME to a nonexistent dir so ~/.vault-token won't be found
-  Deno.env.set("HOME", "/tmp/nonexistent-vault-test-dir");
-  try {
-    assertThrows(
-      () =>
-        vault.createProvider("bad-vault", {
-          address: "https://vault.example.com",
-        }),
-      Error,
-      "No Vault token found",
-    );
-  } finally {
-    if (originalToken) Deno.env.set("VAULT_TOKEN", originalToken);
-    if (originalHome) Deno.env.set("HOME", originalHome);
-  }
+Deno.test("createProvider throws on missing token when no env or file", async () => {
+  // HOME points at a nonexistent dir so ~/.vault-token won't be found.
+  await withEnv(
+    { VAULT_TOKEN: undefined, HOME: "/tmp/nonexistent-vault-test-dir" },
+    () => {
+      assertThrows(
+        () =>
+          vault.createProvider("bad-vault", {
+            address: "https://vault.example.com",
+          }),
+        Error,
+        "No Vault token found",
+      );
+      return Promise.resolve();
+    },
+  );
 });
 
 Deno.test("createProvider accepts valid config", () => {
@@ -1115,6 +1112,20 @@ async function withClockOffset<T>(
   }
 }
 
+/** Resolves once `cond` holds, polling briefly; throws after two seconds. */
+async function waitFor(cond: () => boolean): Promise<void> {
+  const deadline = performance.now() + 2000;
+  while (!cond()) {
+    if (performance.now() > deadline) throw new Error("waitFor timed out");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** Lets a background login's response be processed after the server saw it. */
+async function settle(): Promise<void> {
+  await new Promise((r) => setTimeout(r, 50));
+}
+
 /** Env with no token anywhere, so the token chain can only fail. */
 const NO_TOKEN_ENV = {
   VAULT_TOKEN: undefined,
@@ -1262,7 +1273,6 @@ Deno.test("auth schema: rejects invalid login configs", () => {
       ...base,
       auth: { method: "kubernetes", role: "r", tokenpath: "/var/run/x" },
     },
-    { ...base, auth: { method: "token", role: "r" } },
     {
       ...base,
       auth: { method: "kubernetes", role: "r", loginTimeoutSeconds: 0 },
@@ -1284,6 +1294,11 @@ Deno.test("auth schema: accepts valid login configs", () => {
     { ...base, auth: { method: "kubernetes", role: "r" } },
     { ...base, auth: { method: "jwt", role: "r", mount: "jwt/k8s-prod" } },
     { ...base, auth: { method: "jwt", role: "r", mount: "oidc_v1.2-x" } },
+    // Switching a login config to "token" only needs `method` changed.
+    {
+      ...base,
+      auth: { method: "token", role: "r", tokenPath: "/x", mount: "k8s" },
+    },
     {
       ...base,
       namespace: "admin/team-a",
@@ -1470,6 +1485,7 @@ Deno.test({
         (LEASE_SECONDS - 59) * 1000,
         () => provider.get("k"),
       );
+      await waitFor(() => s.logins.length === 2);
       assertEquals(s.logins.length, 2);
     });
   },
@@ -1494,6 +1510,7 @@ Deno.test({
       assertEquals(s.logins.length, 1);
       // A 1s lease is refreshed 0.2s early, not on every call.
       await withClockOffset(850, () => provider.get("k"));
+      await waitFor(() => s.logins.length === 2);
       assertEquals(s.logins.length, 2);
     });
   },
@@ -2147,6 +2164,9 @@ Deno.test({
         (LEASE_SECONDS - 30) * 1000,
         () => provider.get("k"),
       );
+      // The refresh runs in the background; let it fail and settle.
+      await waitFor(() => s.logins.length === 2);
+      await settle();
       assertEquals(s.logins.length, 2);
       assertEquals(s.data.map((d) => d.token), ["token-0", "token-0"]);
       // Past expiry there is nothing to fall back to.
@@ -2291,3 +2311,233 @@ Deno.test("caCertPath: a file with no PEM certificate is refused", async () => {
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test({
+  name:
+    "kubernetes login: callers use the old token while a refresh is pending",
+  sanitizeResources: false,
+  fn: async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => release = r);
+    let logins = 0;
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      if (new URL(req.url).pathname.startsWith("/v1/auth/")) {
+        const n = logins++;
+        // Hold the refresh open until the test releases it.
+        if (n === 1) await gate;
+        return Response.json({
+          auth: { client_token: `token-${n}`, lease_duration: LEASE_SECONDS },
+        });
+      }
+      return Response.json({
+        data: { data: { value: req.headers.get("X-Vault-Token") } },
+      });
+    });
+    const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "jwt-swr");
+      const provider = vault.createProvider("swr", k8sConfig(url, tokenPath));
+      assertEquals(await provider.get("k"), "token-0");
+      await withClockOffset((LEASE_SECONDS - 30) * 1000, async () => {
+        // The refresh hangs, yet both reads answer at once with token-0.
+        assertEquals(await provider.get("k"), "token-0");
+        assertEquals(await provider.get("k"), "token-0");
+        assertEquals(logins, 2);
+        release();
+        await waitFor(() => logins === 2);
+        await settle();
+        assertEquals(await provider.get("k"), "token-1");
+      });
+    } finally {
+      release();
+      await server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+/**
+ * A server for the invalidate-during-refresh cases: login 0 issues token-0,
+ * login 1 (the refresh) waits until a data request with token-0 has been
+ * refused, then answers with `refresh`.
+ */
+function startRefreshRaceServer(refresh: () => Response): {
+  url: string;
+  server: Deno.HttpServer;
+  logins: () => number;
+  tokensSeen: string[];
+} {
+  let denied!: () => void;
+  const deniedOnce = new Promise<void>((r) => denied = r);
+  let logins = 0;
+  const tokensSeen: string[] = [];
+  const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+    if (new URL(req.url).pathname.startsWith("/v1/auth/")) {
+      const n = logins++;
+      if (n === 0) {
+        return Response.json({
+          auth: { client_token: "token-0", lease_duration: LEASE_SECONDS },
+        });
+      }
+      if (n === 1) {
+        await deniedOnce;
+        return refresh();
+      }
+      return Response.json({
+        auth: { client_token: `token-${n}`, lease_duration: LEASE_SECONDS },
+      });
+    }
+    const token = req.headers.get("X-Vault-Token") ?? "";
+    tokensSeen.push(token);
+    if (token === "token-0" && new URL(req.url).pathname.endsWith("/slow")) {
+      denied();
+      return DENIED();
+    }
+    return Response.json({ data: { data: { value: token } } });
+  });
+  return {
+    url: `http://localhost:${(server.addr as Deno.NetAddr).port}`,
+    server,
+    logins: () => logins,
+    tokensSeen,
+  };
+}
+
+Deno.test({
+  name:
+    "kubernetes login: a token refused during a refresh is dropped, and the retry waits for the refresh",
+  sanitizeResources: false,
+  fn: async () => {
+    const r = startRefreshRaceServer(() =>
+      Response.json({
+        auth: { client_token: "token-1", lease_duration: LEASE_SECONDS },
+      })
+    );
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "jwt-race-ok");
+      const provider = vault.createProvider(
+        "race",
+        k8sConfig(r.url, tokenPath),
+      );
+      await provider.get("warm");
+      await withClockOffset((LEASE_SECONDS - 30) * 1000, async () => {
+        // Starts the refresh, is served token-0, is refused, then joins the
+        // refresh in flight rather than starting a login of its own.
+        assertEquals(await provider.get("slow"), "token-1");
+      });
+      assertEquals(r.logins(), 2);
+      assertEquals(r.tokensSeen, ["token-0", "token-0", "token-1"]);
+    } finally {
+      await r.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "kubernetes login: a token refused during a failed refresh is not reused",
+  sanitizeResources: false,
+  fn: async () => {
+    const r = startRefreshRaceServer(() =>
+      Response.json({ errors: ["vault sealed"] }, { status: 503 })
+    );
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "jwt-race-fail");
+      const provider = vault.createProvider(
+        "race",
+        k8sConfig(r.url, tokenPath),
+      );
+      await provider.get("warm");
+      await withClockOffset((LEASE_SECONDS - 30) * 1000, async () => {
+        await assertRejects(
+          () => provider.get("slow"),
+          Error,
+          "vault sealed",
+        );
+      });
+      // token-0 was refused once and never sent again.
+      assertEquals(r.tokensSeen, ["token-0", "token-0"]);
+      assertEquals(r.logins(), 2);
+    } finally {
+      await r.server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: a client_token with a control character is refused",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: () =>
+        Response.json({
+          auth: { client_token: "TOKEN-CANARY\u0000x", lease_duration: 60 },
+        }),
+    };
+    await withLoginServer(opts, "jwt-ctl", async (s, tokenPath) => {
+      const provider = vault.createProvider("ctl", k8sConfig(s.url, tokenPath));
+      const err = await assertRejects(
+        () => provider.get("k"),
+        Error,
+        "returned no auth.client_token",
+      );
+      assertEquals(err.message.includes("TOKEN-CANARY"), false);
+      assertEquals(s.data.length, 0);
+    });
+  },
+});
+
+Deno.test("caCertPath: a path that is not a regular file is refused", async () => {
+  const dir = await makeTestDir();
+  try {
+    assertThrows(
+      () =>
+        vault.createProvider("ca", {
+          address: "https://vault.example.com",
+          token: "t",
+          caCertPath: dir,
+        }),
+      Error,
+      "not a regular file",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test({
+  name: "kubernetes login: entries that differ in timeout do not share a login",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-to", async (s, tokenPath) => {
+      const config = k8sConfig(s.url, tokenPath);
+      const auth = config.auth as Record<string, unknown>;
+      await vault.createProvider("a", config).get("k");
+      await vault.createProvider("b", {
+        ...config,
+        auth: { ...auth, loginTimeoutSeconds: 5 },
+      }).get("k");
+      assertEquals(s.logins.length, 2);
+    });
+  },
+});
+
+Deno.test(
+  "auth schema: a token conflict is reported alongside other errors",
+  () => {
+    const result = vault.configSchema.safeParse({
+      address: "https://vault.example.com",
+      token: "t",
+      auth: { method: "kubernetes" },
+    });
+    assertEquals(result.success, false);
+    const paths = result.error!.issues.map((i) => i.path.join("."));
+    assertEquals(paths.includes("token"), true);
+    assertEquals(paths.includes("auth.role"), true);
+  },
+);

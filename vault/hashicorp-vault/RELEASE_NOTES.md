@@ -3,13 +3,14 @@
 **Added:** Kubernetes authentication. With `auth.method: kubernetes` the
 provider logs in to Vault with the pod's service-account token
 (`/v1/auth/<mount>/login`), uses the Vault token it gets back, and logs in again
-before that token expires or when Vault rejects it with a 403.
-`auth.method:
-jwt` does the same through the `jwt` auth method, for clusters
+before that token expires or when Vault rejects it with a 403. With
+`auth.method: jwt` it does the same through the `jwt` auth method, for clusters
 that use Kubernetes as an OIDC provider. Configure `role`, and optionally
-`mount`, `tokenPath` (default: the kubelet's token path) and `namespace` (the
-auth mount's Enterprise namespace). The token file is re-read on every login, so
-a rotated token is picked up.
+`mount`, `tokenPath` (default: the kubelet's token path), `namespace` (the auth
+mount's Enterprise namespace) and `loginTimeoutSeconds` (default 30). The token
+file is re-read on every login, so a rotated token is picked up; it must be a
+regular file of at most 64 KiB. Requests keep using the current token while it
+is refreshed, and, if the refresh fails, until it actually expires.
 
 **Added:** `auth.method: auto` logs in through Kubernetes when
 `KUBERNETES_SERVICE_HOST` is set and the token file is readable, and uses the
@@ -31,6 +32,7 @@ JWT is stripped from login error messages.
 
 **Changed:** A config with a top-level `token` and `auth.method` of
 `kubernetes`, `jwt` or `auto` is rejected rather than letting one silently win.
+Unknown fields inside `auth` are rejected, so a misspelled field is an error.
 
 **Upgrade note:** No change for existing configs. Without an `auth` block the
 provider authenticates exactly as before, and a config with `address` set

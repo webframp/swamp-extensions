@@ -88,7 +88,18 @@ const LoginAuthFields = {
 // Strict: a misspelled `tokenPath` would otherwise be dropped silently and the
 // login would send the default token, whose audience is the Kubernetes API.
 const AuthSchema = z.discriminatedUnion("method", [
-  z.strictObject({ method: z.literal("token") }),
+  // The login fields are accepted and ignored under "token", so switching a
+  // config between methods only means changing `method`.
+  z.strictObject({
+    method: z.literal("token"),
+    role: LoginAuthFields.role.optional(),
+    mount: LoginAuthFields.mount,
+    // A file path, not a secret (see LoginAuthFields).
+    // swamp-quality-ignore credentials-sensitive-field
+    tokenPath: z.string().min(1).optional(),
+    namespace: LoginAuthFields.namespace,
+    loginTimeoutSeconds: z.number().positive().max(300).optional(),
+  }),
   z.strictObject({ method: z.literal("kubernetes"), ...LoginAuthFields }),
   z.strictObject({ method: z.literal("jwt"), ...LoginAuthFields }),
   z.strictObject({ method: z.literal("auto"), ...LoginAuthFields }),
@@ -123,22 +134,31 @@ const ConfigSchema = z.object({
     "PEM file of the CA that signed the Vault server certificate, for a Vault " +
       "behind a private CA. Used for every request, including login.",
   ),
-}).superRefine((config, ctx) => {
+}).refine(
   // A token next to a login method would either silently win or silently
   // lose. Neither is what the person who wrote both meant.
-  if (
-    config.token !== undefined && config.auth?.method !== undefined &&
-    config.auth.method !== "token"
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["token"],
-      message:
-        `token cannot be combined with auth.method "${config.auth.method}"; ` +
-        "remove one of them",
-    });
+  (config) => !hasTokenConflict(config),
+  {
+    path: ["token"],
+    message: 'token cannot be combined with auth.method "kubernetes", "jwt" ' +
+      'or "auto"; remove one of them',
+    // Run even when another field failed, so this is reported alongside, say,
+    // a missing role rather than only after it is fixed. The input may then
+    // be malformed, which `hasTokenConflict` tolerates.
+    when: () => true,
+  },
+);
+
+/** True when a config sets a token and a login method. Tolerates bad input. */
+function hasTokenConflict(config: unknown): boolean {
+  if (typeof config !== "object" || config === null) return false;
+  const { token, auth } = config as { token?: unknown; auth?: unknown };
+  if (token === undefined || typeof auth !== "object" || auth === null) {
+    return false;
   }
-});
+  const method = (auth as { method?: unknown }).method;
+  return method === "kubernetes" || method === "jwt" || method === "auto";
+}
 
 type ParsedConfig = z.infer<typeof ConfigSchema>;
 type LoginAuth = Exclude<
@@ -265,6 +285,9 @@ type VaultRequestInit = RequestInit & { client?: Deno.HttpClient };
  */
 const caClients = new Map<string, Deno.HttpClient>();
 
+/** Largest CA bundle the provider will read. */
+const MAX_CA_BYTES = 1024 * 1024;
+
 /**
  * Returns the HTTP client that trusts `caCertPath`.
  *
@@ -275,6 +298,13 @@ const caClients = new Map<string, Deno.HttpClient>();
 function createCaClient(caCertPath: string): Deno.HttpClient {
   let pem: string;
   try {
+    // Checked before reading, as for the JWT file: createProvider is
+    // synchronous, so a FIFO here would hang it.
+    const info = Deno.statSync(caCertPath);
+    if (!info.isFile) throw new Error("not a regular file");
+    if (info.size > MAX_CA_BYTES) {
+      throw new Error(`larger than ${MAX_CA_BYTES} bytes`);
+    }
     pem = Deno.readTextFileSync(caCertPath);
   } catch (cause) {
     const reason = cause instanceof Error ? cause.message : String(cause);
@@ -379,6 +409,8 @@ interface LoginOptions {
   namespace?: string;
   baseUrl: string;
   client?: Deno.HttpClient;
+  /** Path behind `client`, part of the cache key. */
+  caCertPath?: string;
   timeoutMs: number;
 }
 
@@ -447,6 +479,10 @@ async function login(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
+  // Auth mounts are namespaced like secrets engines. HashiCorp's namespace
+  // tutorial logs in with this header (POST /v1/auth/userpass/login/<user>
+  // with X-Vault-Namespace), and the API docs define the header as prefixing
+  // the request path for every endpoint.
   if (opts.namespace) headers["X-Vault-Namespace"] = opts.namespace;
 
   // A login that never answers would hold the single-flight slot forever and
@@ -502,7 +538,12 @@ async function login(
   } catch {
     auth = undefined;
   }
-  if (typeof auth?.client_token !== "string" || auth.client_token === "") {
+  // Printable ASCII only. A token with a control character would be rejected
+  // as a header value, and Deno's error for that quotes the value.
+  if (
+    typeof auth?.client_token !== "string" ||
+    !/^[\x21-\x7e]+$/.test(auth.client_token)
+  ) {
     throw new Error(
       `Vault ${opts.method} login returned no auth.client_token (${context})`,
     );
@@ -530,7 +571,9 @@ function loginAuthenticator(
   spanAttrs: VaultSpanAttributes,
 ): Authenticator {
   // JSON, not a delimiter join: a "|" in a namespace or role must not let two
-  // identities share a key.
+  // identities share a key. Everything that shapes the login request is in
+  // it, so an entry with a different CA or timeout never joins another
+  // entry's login and inherits its failure.
   const cacheKey = JSON.stringify([
     opts.baseUrl,
     opts.namespace ?? "",
@@ -538,6 +581,9 @@ function loginAuthenticator(
     opts.role,
     opts.tokenPath,
     opts.method,
+    opts.caCertPath ?? "",
+    opts.timeoutMs,
+    opts.chosenByAuto,
   ]);
 
   const getToken = (): Promise<string> => {
@@ -545,14 +591,18 @@ function loginAuthenticator(
     if (cached?.token !== undefined && Date.now() < cached.refreshAt) {
       return Promise.resolve(cached.token);
     }
-    if (cached?.inflight) return cached.inflight;
 
-    // A refresh starts while the old token still works. Keep it on the entry
-    // so a failed refresh can fall back to it until it actually expires.
+    // Past the refresh point but before expiry the old token still works.
+    // Callers keep using it while the refresh runs, rather than waiting up to
+    // the login timeout for a replacement they do not yet need.
     const previous = cached?.token !== undefined &&
         Date.now() < cached.expiresAt
       ? { token: cached.token, expiresAt: cached.expiresAt }
       : undefined;
+
+    if (cached?.inflight) {
+      return previous ? Promise.resolve(previous.token) : cached.inflight;
+    }
 
     const inflight: Promise<string> = withVaultSpan(
       "Vault login",
@@ -597,6 +647,12 @@ function loginAuthenticator(
       expiresAt: previous?.expiresAt ?? 0,
       inflight,
     });
+    if (previous) {
+      // Nobody awaits a background refresh. Its failure is already handled
+      // above; this only stops it surfacing as an unhandled rejection.
+      inflight.catch(() => {});
+      return Promise.resolve(previous.token);
+    }
     return inflight;
   };
 
@@ -667,6 +723,7 @@ function createAuthenticator(
       namespace: loginAuth.namespace ?? parsed.namespace,
       baseUrl,
       client,
+      caCertPath: parsed.caCertPath,
       timeoutMs: loginAuth.loginTimeoutSeconds * 1000,
     },
     {
