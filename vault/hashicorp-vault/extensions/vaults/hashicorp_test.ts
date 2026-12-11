@@ -1063,6 +1063,10 @@ Deno.test({
 // ---------------------------------------------------------------------------
 // Kubernetes and JWT login
 //
+// `sanitizeResources: false` throughout this section, as in the rest of the
+// file: fetch keeps HTTP connections to the local test servers alive past the
+// end of a test, which the resource sanitizer reports as a leak.
+//
 // Every test logs in as a unique role. The login cache is module-scoped and
 // keyed by address and role, and a test server's port can be reused by a later
 // test, so a shared role could hand one test another test's token.
@@ -1246,6 +1250,23 @@ Deno.test("auth schema: rejects invalid login configs", () => {
     { ...base, token: "t", auth: { method: "kubernetes", role: "r" } },
     { ...base, token: "t", auth: { method: "jwt", role: "r" } },
     { ...base, token: "t", auth: { method: "auto", role: "r" } },
+    // Each of these passes a "." / ".." segment check but is URL structure.
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "%2e%2e/sys" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "%2E%2e/x" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "a\\..\\sys" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "k8s?x=" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "k8s#" } },
+    { ...base, auth: { method: "kubernetes", role: "r", mount: "k 8s" } },
+    // A misspelled field must not be dropped in favour of the default.
+    {
+      ...base,
+      auth: { method: "kubernetes", role: "r", tokenpath: "/var/run/x" },
+    },
+    { ...base, auth: { method: "token", role: "r" } },
+    {
+      ...base,
+      auth: { method: "kubernetes", role: "r", loginTimeoutSeconds: 0 },
+    },
   ];
   for (const config of invalid) {
     assertEquals(
@@ -1262,6 +1283,7 @@ Deno.test("auth schema: accepts valid login configs", () => {
     { ...base, token: "t", auth: { method: "token" } },
     { ...base, auth: { method: "kubernetes", role: "r" } },
     { ...base, auth: { method: "jwt", role: "r", mount: "jwt/k8s-prod" } },
+    { ...base, auth: { method: "jwt", role: "r", mount: "oidc_v1.2-x" } },
     {
       ...base,
       namespace: "admin/team-a",
@@ -1747,8 +1769,9 @@ Deno.test({
   name: "kubernetes: VAULT_TOKEN and ~/.vault-token are never consulted",
   sanitizeResources: false,
   fn: async () => {
-    await withLoginServer({}, "jwt-noenv", async (s, tokenPath) => {
-      await withEnv({ VAULT_TOKEN: "stale-env-token" }, async () => {
+    await withLoginServer({}, "jwt-noenv", async (s, tokenPath, dir) => {
+      await Deno.writeTextFile(`${dir}/.vault-token`, "stale-file-token");
+      await withEnv({ VAULT_TOKEN: "stale-env-token", HOME: dir }, async () => {
         const provider = vault.createProvider(
           "k",
           k8sConfig(s.url, tokenPath),
@@ -2056,4 +2079,215 @@ Deno.test({
       await Deno.remove(dir, { recursive: true });
     }
   },
+});
+
+// -- Review hardening -------------------------------------------------------
+
+Deno.test({
+  name:
+    "kubernetes login: a login that never answers times out and is not cached",
+  sanitizeResources: false,
+  fn: async () => {
+    let release!: () => void;
+    const hang = new Promise<void>((r) => release = r);
+    let logins = 0;
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      if (new URL(req.url).pathname.startsWith("/v1/auth/")) {
+        logins++;
+        if (logins === 1) {
+          await hang;
+          return new Response("late", { status: 500 });
+        }
+        return Response.json({
+          auth: { client_token: "second", lease_duration: LEASE_SECONDS },
+        });
+      }
+      return Response.json({ data: { data: { value: "v" } } });
+    });
+    const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+    const dir = await makeTestDir();
+    try {
+      const tokenPath = await writeJwt(dir, "jwt-hang");
+      const provider = vault.createProvider(
+        "hang",
+        k8sConfig(url, tokenPath, { loginTimeoutSeconds: 0.2 }),
+      );
+      await assertRejects(() => provider.get("k"), Error, "did not complete");
+      assertEquals(await provider.get("k"), "v");
+      assertEquals(logins, 2);
+    } finally {
+      release();
+      await server.shutdown();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "kubernetes login: a failed refresh keeps using the old token until it expires",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: (n) =>
+        n === 0
+          ? Response.json({
+            auth: { client_token: "token-0", lease_duration: LEASE_SECONDS },
+          })
+          : Response.json({ errors: ["vault sealed"] }, { status: 503 }),
+    };
+    await withLoginServer(opts, "jwt-fallback", async (s, tokenPath) => {
+      const provider = vault.createProvider(
+        "fb",
+        k8sConfig(s.url, tokenPath),
+      );
+      await provider.get("k");
+      // Inside the refresh window: the refresh fails, the old token works.
+      await withClockOffset(
+        (LEASE_SECONDS - 30) * 1000,
+        () => provider.get("k"),
+      );
+      assertEquals(s.logins.length, 2);
+      assertEquals(s.data.map((d) => d.token), ["token-0", "token-0"]);
+      // Past expiry there is nothing to fall back to.
+      await withClockOffset(
+        (LEASE_SECONDS + 1) * 1000,
+        () => assertRejects(() => provider.get("k"), Error, "vault sealed"),
+      );
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: a token Vault rejected is not reused as a fallback",
+  sanitizeResources: false,
+  fn: async () => {
+    const opts: LoginServerOptions = {
+      login: (n) =>
+        n === 0
+          ? Response.json({
+            auth: { client_token: "token-0", lease_duration: LEASE_SECONDS },
+          })
+          : Response.json({ errors: ["vault sealed"] }, { status: 503 }),
+      data: DENIED,
+    };
+    await withLoginServer(opts, "jwt-nofb", async (s, tokenPath) => {
+      const provider = vault.createProvider(
+        "nofb",
+        k8sConfig(s.url, tokenPath),
+      );
+      await assertRejects(() => provider.get("k"), Error, "vault sealed");
+      // One request with token-0, then the re-login failed: no retry with
+      // the refused token.
+      assertEquals(s.data.length, 1);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "kubernetes login: a non-numeric or negative lease_duration is rejected",
+  sanitizeResources: false,
+  fn: async () => {
+    for (const lease of ["3600", -1, null]) {
+      const opts: LoginServerOptions = {
+        login: () =>
+          Response.json({ auth: { client_token: "t", lease_duration: lease } }),
+      };
+      await withLoginServer(opts, "jwt-lease", async (s, tokenPath) => {
+        const provider = vault.createProvider(
+          "lease",
+          k8sConfig(s.url, tokenPath),
+        );
+        await assertRejects(
+          () => provider.get("k"),
+          Error,
+          "invalid auth.lease_duration",
+        );
+        assertEquals(s.data.length, 0);
+      });
+    }
+  },
+});
+
+Deno.test({
+  name: "kubernetes: a token path that is not a regular file is refused",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "unused", async (s, _tokenPath, dir) => {
+      const provider = vault.createProvider("dir", k8sConfig(s.url, dir));
+      await assertRejects(
+        () => provider.get("k"),
+        Error,
+        "not a regular file",
+      );
+      assertEquals(s.logins.length, 0);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes: an empty token file is refused before any request",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "  \n", async (s, tokenPath) => {
+      const provider = vault.createProvider(
+        "empty",
+        k8sConfig(s.url, tokenPath),
+      );
+      await assertRejects(() => provider.get("k"), Error, "is empty");
+      assertEquals(s.logins.length, 0);
+    });
+  },
+});
+
+Deno.test({
+  name: "kubernetes login: identities that differ only around a | do not share",
+  sanitizeResources: false,
+  fn: async () => {
+    await withLoginServer({}, "jwt-pipe", async (s, tokenPath) => {
+      // Joined with "|", both are "<url>|x|m|q|<id>|y|<path>|jwt".
+      const id = crypto.randomUUID();
+      await vault.createProvider("a", {
+        address: s.url,
+        auth: {
+          method: "jwt",
+          role: `${id}|y`,
+          tokenPath,
+          namespace: "x|m",
+          mount: "q",
+        },
+      }).get("k");
+      await vault.createProvider("b", {
+        address: s.url,
+        auth: {
+          method: "jwt",
+          role: `q|${id}|y`,
+          tokenPath,
+          namespace: "x",
+          mount: "m",
+        },
+      }).get("k");
+      assertEquals(s.logins.length, 2);
+    });
+  },
+});
+
+Deno.test("caCertPath: a file with no PEM certificate is refused", async () => {
+  const dir = await makeTestDir();
+  try {
+    await Deno.writeTextFile(`${dir}/junk.pem`, "not a certificate");
+    assertThrows(
+      () =>
+        vault.createProvider("ca", {
+          address: "https://vault.example.com",
+          token: "t",
+          caCertPath: `${dir}/junk.pem`,
+        }),
+      Error,
+      "holds no PEM certificate",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

@@ -89,7 +89,14 @@ vaults:
         tokenPath: /var/run/secrets/vault/token # projected token, see below
         # mount: kubernetes  # default: "kubernetes", or "jwt" for method jwt
         # namespace: admin   # Enterprise: namespace of the auth mount
+        # loginTimeoutSeconds: 30  # default 30, at most 300
 ```
+
+`mount` is a relative path of segments made of letters, digits, `_`, `-` and
+`.`. Anything else (`..`, `%2e`, `\`, `?`, `#`) is rejected, because the mount
+goes into the login URL and could otherwise send the token to another Vault API.
+Unknown fields in `auth` are rejected too, so a misspelled `tokenPath` cannot
+silently fall back to the default token.
 
 Or with the CLI:
 
@@ -184,14 +191,18 @@ cleartext.
 ### Token lifecycle
 
 - The first secret read logs in; concurrent reads share that one login.
+- A login that takes longer than `loginTimeoutSeconds` is abandoned and reported
+  as failed.
 - A failed login is not remembered, so the next read tries again.
 - The token is replaced before it expires: a minute before, or a fifth of its
   lease before when the lease is shorter than five minutes. A `lease_duration`
-  of 0 never expires.
+  of 0 never expires. If that early refresh fails, the old token keeps being
+  used, with another login tried every five seconds, until it actually expires.
 - A 403 on a request made with a login token logs in again and retries that
   request once. A second 403 (usually a policy denial) is reported as is.
 - Login tokens are shared within one process by every vault entry that logs in
-  as the same identity (address, auth namespace, mount, role, token path).
+  as the same identity (address, auth namespace, mount, role, token path, auth
+  method).
 
 ## Usage
 
@@ -312,29 +323,41 @@ validated by the schema instead.
 or is not readable by the swamp process. This fires when the provider is
 created, before any request.
 
+In the messages below, `kubernetes` reads `jwt` when `auth.method` is `jwt`.
+
 **"Vault kubernetes login: cannot read the service account token at ..."** The
-file at `auth.tokenPath` is missing or unreadable, so no login was attempted.
-Check that the pod has `automountServiceAccountToken` enabled, or, for a
-projected token, that the volume is mounted at the path `tokenPath` names.
+file at `auth.tokenPath` is missing, unreadable, not a regular file, or larger
+than 64 KiB, so no login was attempted. Check that the pod has
+`automountServiceAccountToken` enabled, or, for a projected token, that the
+volume is mounted at the path `tokenPath` names. "... the service account token
+at ... is empty" means the file exists but holds nothing.
 
 **"Vault kubernetes login failed (role: ..., mount: ...): ..."** Vault rejected
-the login; the text after the colon is Vault's own error. `permission denied` or
-`service account name not authorized` usually means the role's
-`bound_service_account_names` or `bound_service_account_namespaces` do not match
-the pod, or its `audience` does not match the projected token's.
-`invalid role
-name` means the role does not exist on that mount. A message
+the login, and the text after the colon is Vault's own error. A
+`permission
+denied` or `service account name not authorized` error usually means
+the role's `bound_service_account_names` or `bound_service_account_namespaces`
+do not match the pod, or its `audience` does not match the projected token's. An
+`invalid role name` error means the role does not exist on that mount. A message
 ending with "set auth.method to token" came from `auto` in a pod: if you meant
 to use the token from `vault login`, do that. The service-account JWT is
 stripped from these messages if Vault quotes it back.
 
-**"Vault kubernetes login returned no auth.client_token."** Something answered
-the login with a success status but no token — usually a proxy, or `address`
-pointing at something that is not Vault.
+**"Vault kubernetes login returned no auth.client_token"** or **"... returned an
+invalid auth.lease_duration."** Something answered the login with a success
+status but not a Vault login response, usually a proxy, or an `address` that
+points at something other than Vault.
 
-**"Vault login request failed: could not reach ..."** The login never reached
-Vault. The same checks apply as for any other "request failed" message below; a
-TLS error here means the server's CA is not trusted, which `caCertPath` fixes.
+**"Vault kubernetes login (role: ..., mount: ...) did not complete: ..."** The
+login never got an answer. "Vault login request failed: could not reach ..."
+after the colon means it never reached Vault: the same checks apply as for any
+other "request failed" message below, and a TLS error means the server's CA is
+not trusted, which `caCertPath` fixes. A timeout means Vault accepted the
+connection but did not answer within `loginTimeoutSeconds`.
+
+**"caCertPath ... holds no PEM certificate."** The file exists but has no
+`-----BEGIN CERTIFICATE-----` block. Point `caCertPath` at the PEM-encoded CA
+certificate, not a key or a DER file.
 
 **"Vault get request failed: could not reach `<url>`: ..."** This message comes
 from `vaultFetch`, which wraps DNS, connection-refused, and TLS failures with

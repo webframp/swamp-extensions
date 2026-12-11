@@ -33,25 +33,26 @@ interface VaultProviderInstance {
 const DEFAULT_SA_TOKEN_PATH =
   "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
+/** Characters a mount path segment may contain. */
+const MOUNT_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
 /**
- * Validates a mount path the way {@link assertSafeKey} validates a key. The
- * auth mount goes straight into `/v1/auth/<mount>/login`, so a `..` segment
- * would send the service-account JWT to an arbitrary Vault API path.
+ * Validates an auth mount path. The mount goes into `/v1/auth/<mount>/login`
+ * unencoded, so anything the URL parser treats as structure would send the
+ * service-account JWT to another Vault API path: a `..` segment, but also
+ * `%2e%2e` (decoded to `..`), `\` (read as `/` in an http URL), and `?` or `#`
+ * (which end the path). Segments are therefore allow-listed rather than
+ * screened.
  */
 const SafeMountSchema = z.string().min(1).superRefine((mount, ctx) => {
-  if (mount.startsWith("/")) {
-    ctx.addIssue({
-      code: "custom",
-      message: `auth.mount must be relative, got "${mount}"`,
-    });
-    return;
-  }
   for (const segment of mount.split("/")) {
-    if (segment === "" || segment === "." || segment === "..") {
+    if (
+      !MOUNT_SEGMENT.test(segment) || segment === "." || segment === ".."
+    ) {
       ctx.addIssue({
         code: "custom",
-        message:
-          `auth.mount must not contain empty, "." or ".." path segments, got "${mount}"`,
+        message: "auth.mount must be relative, with segments of letters, " +
+          `digits, "_", "-" and "." other than "." and "..", got "${mount}"`,
       });
       return;
     }
@@ -67,6 +68,9 @@ const LoginAuthFields = {
     'Auth method mount path. Defaults to "kubernetes" for method kubernetes ' +
       'and auto, and to "jwt" for method jwt.',
   ),
+  // A file path, not a secret: the JWT it names is read at login and never
+  // stored in the config.
+  // swamp-quality-ignore credentials-sensitive-field
   tokenPath: z.string().min(1).default(DEFAULT_SA_TOKEN_PATH).describe(
     "File holding the service-account JWT. Re-read on every login, because " +
       "the kubelet rotates it. Point it at a projected token with audience " +
@@ -76,13 +80,18 @@ const LoginAuthFields = {
     "Vault Enterprise namespace of the auth mount. Defaults to the top-level " +
       "namespace.",
   ),
+  loginTimeoutSeconds: z.number().positive().max(300).default(30).describe(
+    "How long a login may take before it is abandoned and reported as failed.",
+  ),
 };
 
+// Strict: a misspelled `tokenPath` would otherwise be dropped silently and the
+// login would send the default token, whose audience is the Kubernetes API.
 const AuthSchema = z.discriminatedUnion("method", [
-  z.object({ method: z.literal("token") }),
-  z.object({ method: z.literal("kubernetes"), ...LoginAuthFields }),
-  z.object({ method: z.literal("jwt"), ...LoginAuthFields }),
-  z.object({ method: z.literal("auto"), ...LoginAuthFields }),
+  z.strictObject({ method: z.literal("token") }),
+  z.strictObject({ method: z.literal("kubernetes"), ...LoginAuthFields }),
+  z.strictObject({ method: z.literal("jwt"), ...LoginAuthFields }),
+  z.strictObject({ method: z.literal("auto"), ...LoginAuthFields }),
 ]);
 
 const ConfigSchema = z.object({
@@ -250,7 +259,19 @@ function resolveAddress(configAddress: string | undefined): string {
 /** `fetch` options, plus Deno's per-request client for a private CA. */
 type VaultRequestInit = RequestInit & { client?: Deno.HttpClient };
 
-/** Builds the HTTP client that trusts `caCertPath`, read once per provider. */
+/**
+ * HTTP clients by CA bundle contents. swamp creates providers repeatedly, and
+ * each client holds a connection pool, so one is built per distinct bundle.
+ */
+const caClients = new Map<string, Deno.HttpClient>();
+
+/**
+ * Returns the HTTP client that trusts `caCertPath`.
+ *
+ * `Deno.createHttpClient` was confirmed to work from a swamp-bundled extension
+ * (swamp 20261210.144127.0): a login and reads over HTTPS to a server whose
+ * certificate came from a private CA succeeded with this client.
+ */
 function createCaClient(caCertPath: string): Deno.HttpClient {
   let pem: string;
   try {
@@ -261,7 +282,18 @@ function createCaClient(caCertPath: string): Deno.HttpClient {
       cause,
     });
   }
-  return Deno.createHttpClient({ caCerts: [pem] });
+  if (!pem.includes("-----BEGIN CERTIFICATE-----")) {
+    throw new Error(
+      `caCertPath "${caCertPath}" holds no PEM certificate ` +
+        "(no -----BEGIN CERTIFICATE----- line)",
+    );
+  }
+  let client = caClients.get(pem);
+  if (!client) {
+    client = Deno.createHttpClient({ caCerts: [pem] });
+    caClients.set(pem, client);
+  }
+  return client;
 }
 
 /**
@@ -290,6 +322,8 @@ interface CachedLogin {
   token?: string;
   /** Epoch ms after which the token is replaced before use. */
   refreshAt: number;
+  /** Epoch ms at which Vault stops accepting the token. */
+  expiresAt: number;
   inflight?: Promise<string>;
 }
 
@@ -309,6 +343,12 @@ const loginCache = new Map<string, CachedLogin>();
 /** Longest a token is replaced ahead of its expiry. */
 const MAX_REFRESH_MARGIN_MS = 60_000;
 
+/** How long a still-valid token is reused after a refresh fails, before retrying. */
+const REFRESH_RETRY_MS = 5_000;
+
+/** Largest service-account token file the provider will read. */
+const MAX_JWT_BYTES = 64 * 1024;
+
 /**
  * When to replace a token Vault issued for `leaseSeconds`.
  *
@@ -317,9 +357,15 @@ const MAX_REFRESH_MARGIN_MS = 60_000;
  * every call. A lease of zero never expires.
  */
 function refreshAt(issuedAt: number, leaseSeconds: number): number {
-  if (leaseSeconds <= 0) return Number.POSITIVE_INFINITY;
+  if (leaseSeconds === 0) return Number.POSITIVE_INFINITY;
   const leaseMs = leaseSeconds * 1000;
   return issuedAt + leaseMs - Math.min(MAX_REFRESH_MARGIN_MS, 0.2 * leaseMs);
+}
+
+/** When a token Vault issued for `leaseSeconds` stops working. */
+function expiresAt(issuedAt: number, leaseSeconds: number): number {
+  if (leaseSeconds === 0) return Number.POSITIVE_INFINITY;
+  return issuedAt + leaseSeconds * 1000;
 }
 
 interface LoginOptions {
@@ -333,6 +379,52 @@ interface LoginOptions {
   namespace?: string;
   baseUrl: string;
   client?: Deno.HttpClient;
+  timeoutMs: number;
+}
+
+/**
+ * Reads the service-account JWT. Only a regular file is read, and only up to
+ * {@link MAX_JWT_BYTES}: a FIFO would block and a device such as /dev/zero
+ * would never end.
+ */
+async function readJwt(opts: LoginOptions): Promise<string> {
+  const unreadable = (reason: string, cause?: unknown) =>
+    new Error(
+      `Vault ${opts.method} login: cannot read the service account token at ` +
+        `${opts.tokenPath}: ${reason}. Check that the pod mounts it ` +
+        "(automountServiceAccountToken, or the projected volume behind " +
+        "auth.tokenPath).",
+      { cause },
+    );
+  let info: Deno.FileInfo;
+  try {
+    info = await Deno.stat(opts.tokenPath);
+  } catch (cause) {
+    throw unreadable(
+      cause instanceof Error ? cause.message : String(cause),
+      cause,
+    );
+  }
+  if (!info.isFile) throw unreadable("not a regular file");
+  if (info.size > MAX_JWT_BYTES) {
+    throw unreadable(`larger than ${MAX_JWT_BYTES} bytes`);
+  }
+  let jwt: string;
+  try {
+    jwt = (await Deno.readTextFile(opts.tokenPath)).trim();
+  } catch (cause) {
+    throw unreadable(
+      cause instanceof Error ? cause.message : String(cause),
+      cause,
+    );
+  }
+  if (!jwt) {
+    throw new Error(
+      `Vault ${opts.method} login: the service account token at ` +
+        `${opts.tokenPath} is empty`,
+    );
+  }
+  return jwt;
 }
 
 /**
@@ -344,25 +436,7 @@ interface LoginOptions {
 async function login(
   opts: LoginOptions,
 ): Promise<{ token: string; leaseSeconds: number }> {
-  let jwt: string;
-  try {
-    jwt = (await Deno.readTextFile(opts.tokenPath)).trim();
-  } catch (cause) {
-    const reason = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(
-      `Vault ${opts.method} login: cannot read the service account token at ` +
-        `${opts.tokenPath}: ${reason}. Check that the pod mounts it ` +
-        "(automountServiceAccountToken, or the projected volume behind " +
-        "auth.tokenPath).",
-      { cause },
-    );
-  }
-  if (!jwt) {
-    throw new Error(
-      `Vault ${opts.method} login: the service account token at ` +
-        `${opts.tokenPath} is empty`,
-    );
-  }
+  const jwt = await readJwt(opts);
 
   const context = `role: ${opts.role}, mount: ${opts.mount}`;
   const hint = opts.chosenByAuto
@@ -375,7 +449,11 @@ async function login(
   };
   if (opts.namespace) headers["X-Vault-Namespace"] = opts.namespace;
 
+  // A login that never answers would hold the single-flight slot forever and
+  // block every later request for this identity. The deadline turns it into
+  // an ordinary failure, which is never cached. It covers the body too.
   let response: Response;
+  let body: string;
   try {
     response = await vaultFetch(
       `${opts.baseUrl}/v1/auth/${opts.mount}/login`,
@@ -384,16 +462,22 @@ async function login(
         headers,
         body: JSON.stringify({ role: opts.role, jwt }),
         client: opts.client,
+        signal: AbortSignal.timeout(opts.timeoutMs),
       },
       "login",
     );
+    body = await response.text();
   } catch (err) {
-    throw new Error(redactSecret((err as Error).message, [jwt]), {
-      cause: err,
-    });
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      redactSecret(
+        `Vault ${opts.method} login (${context}) did not complete: ${message}`,
+        [jwt],
+      ),
+      { cause: err },
+    );
   }
 
-  const body = await response.text();
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
     try {
@@ -423,9 +507,15 @@ async function login(
       `Vault ${opts.method} login returned no auth.client_token (${context})`,
     );
   }
-  const lease = typeof auth.lease_duration === "number"
-    ? auth.lease_duration
-    : 0;
+  // Only a numeric 0 means "never expires". Anything else that is not a
+  // non-negative number would otherwise be read as 0 too.
+  const lease = auth.lease_duration;
+  if (typeof lease !== "number" || !Number.isFinite(lease) || lease < 0) {
+    throw new Error(
+      `Vault ${opts.method} login returned an invalid auth.lease_duration ` +
+        `(${context})`,
+    );
+  }
   return { token: auth.client_token, leaseSeconds: lease };
 }
 
@@ -439,14 +529,16 @@ function loginAuthenticator(
   opts: LoginOptions,
   spanAttrs: VaultSpanAttributes,
 ): Authenticator {
-  const cacheKey = [
+  // JSON, not a delimiter join: a "|" in a namespace or role must not let two
+  // identities share a key.
+  const cacheKey = JSON.stringify([
     opts.baseUrl,
     opts.namespace ?? "",
     opts.mount,
     opts.role,
     opts.tokenPath,
     opts.method,
-  ].join("|");
+  ]);
 
   const getToken = (): Promise<string> => {
     const cached = loginCache.get(cacheKey);
@@ -455,31 +547,73 @@ function loginAuthenticator(
     }
     if (cached?.inflight) return cached.inflight;
 
-    const inflight = withVaultSpan("Vault login", spanAttrs, () => login(opts))
-      .then(
-        ({ token, leaseSeconds }) => {
+    // A refresh starts while the old token still works. Keep it on the entry
+    // so a failed refresh can fall back to it until it actually expires.
+    const previous = cached?.token !== undefined &&
+        Date.now() < cached.expiresAt
+      ? { token: cached.token, expiresAt: cached.expiresAt }
+      : undefined;
+
+    const inflight: Promise<string> = withVaultSpan(
+      "Vault login",
+      spanAttrs,
+      () => login(opts),
+    ).then(
+      ({ token, leaseSeconds }) => {
+        const now = Date.now();
+        loginCache.set(cacheKey, {
+          token,
+          refreshAt: refreshAt(now, leaseSeconds),
+          expiresAt: expiresAt(now, leaseSeconds),
+        });
+        return token;
+      },
+      (err) => {
+        const current = loginCache.get(cacheKey);
+        if (current?.inflight !== inflight) throw err;
+        // `invalidate` clears `token` when Vault rejected it, so a token
+        // still here was never refused and has not yet expired.
+        if (
+          previous && current.token === previous.token &&
+          Date.now() < previous.expiresAt
+        ) {
           loginCache.set(cacheKey, {
-            token,
-            refreshAt: refreshAt(Date.now(), leaseSeconds),
+            token: previous.token,
+            refreshAt: Math.min(
+              Date.now() + REFRESH_RETRY_MS,
+              previous.expiresAt,
+            ),
+            expiresAt: previous.expiresAt,
           });
-          return token;
-        },
-        (err) => {
-          if (loginCache.get(cacheKey)?.inflight === inflight) {
-            loginCache.delete(cacheKey);
-          }
-          throw err;
-        },
-      );
-    loginCache.set(cacheKey, { refreshAt: 0, inflight });
+          return previous.token;
+        }
+        loginCache.delete(cacheKey);
+        throw err;
+      },
+    );
+    loginCache.set(cacheKey, {
+      token: previous?.token,
+      refreshAt: 0,
+      expiresAt: previous?.expiresAt ?? 0,
+      inflight,
+    });
     return inflight;
   };
 
   return {
     getToken,
     invalidate: (token: string) => {
-      // Another caller may already have logged in again; keep its token.
-      if (loginCache.get(cacheKey)?.token === token) {
+      // Another caller may already have logged in again; keep its token. A
+      // login in flight is kept too, so the next caller joins it.
+      const cached = loginCache.get(cacheKey);
+      if (cached?.token !== token) return;
+      if (cached.inflight) {
+        loginCache.set(cacheKey, {
+          refreshAt: 0,
+          expiresAt: 0,
+          inflight: cached.inflight,
+        });
+      } else {
         loginCache.delete(cacheKey);
       }
     },
@@ -491,8 +625,10 @@ function loginAuthenticator(
 function inKubernetesPod(tokenPath: string): boolean {
   if (!Deno.env.get("KUBERNETES_SERVICE_HOST")) return false;
   try {
+    // stat first: opening a FIFO would block createProvider.
+    if (!Deno.statSync(tokenPath).isFile) return false;
     Deno.openSync(tokenPath, { read: true }).close();
-    return Deno.statSync(tokenPath).isFile;
+    return true;
   } catch {
     return false;
   }
@@ -531,6 +667,7 @@ function createAuthenticator(
       namespace: loginAuth.namespace ?? parsed.namespace,
       baseUrl,
       client,
+      timeoutMs: loginAuth.loginTimeoutSeconds * 1000,
     },
     {
       [Attr.VAULT_NAME]: name,
