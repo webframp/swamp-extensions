@@ -1121,9 +1121,12 @@ async function waitFor(cond: () => boolean): Promise<void> {
   }
 }
 
-/** Lets a background login's response be processed after the server saw it. */
+/**
+ * Lets a background login's response be processed after the server saw it.
+ * Generous, because a slow CI runner is the only thing that can make it short.
+ */
 async function settle(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 200));
 }
 
 /** Env with no token anywhere, so the token chain can only fail. */
@@ -2178,8 +2181,14 @@ Deno.test({
       // After the five-second backoff, still before expiry: another
       // background attempt, and the old token is still served.
       await withClockOffset((LEASE_SECONDS - 24) * 1000, async () => {
-        await provider.get("k");
-        await waitFor(() => s.logins.length === 3);
+        // Poll with reads rather than sleeping: until the first refresh's
+        // failure has been handled, a read joins it and starts no login.
+        const deadline = performance.now() + 2000;
+        while (s.logins.length < 3) {
+          if (performance.now() > deadline) throw new Error("no third login");
+          await provider.get("k");
+          await new Promise((r) => setTimeout(r, 5));
+        }
         await settle();
       });
       assertEquals(s.data.at(-1)?.token, "token-0");

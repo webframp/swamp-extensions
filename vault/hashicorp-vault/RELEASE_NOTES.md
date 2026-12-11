@@ -7,7 +7,8 @@ before that token expires or when Vault rejects it with a 403. With
 `auth.method: jwt` it does the same through the `jwt` auth method, for clusters
 that use Kubernetes as an OIDC provider. Configure `role`, and optionally
 `mount`, `tokenPath` (default: the kubelet's token path), `namespace` (the auth
-mount's Enterprise namespace) and `loginTimeoutSeconds` (default 30). The token
+mount's Enterprise namespace; defaults to the top-level `namespace`, and `""`
+selects the root namespace) and `loginTimeoutSeconds` (default 30). The token
 file is re-read on every login, so a rotated token is picked up; it must be a
 regular file of at most 64 KiB. Requests keep using the current token while it
 is refreshed, and, if the refresh fails, until it actually expires.

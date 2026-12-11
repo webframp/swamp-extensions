@@ -89,7 +89,7 @@ vaults:
         tokenPath: /var/run/secrets/vault/token # projected token, see below
         # mount: kubernetes  # default: "kubernetes", or "jwt" for method jwt
         # namespace: admin   # Enterprise: namespace of the auth mount;
-        #                    # defaults to `namespace` above, "" for root
+        #                    # defaults to the top-level `namespace`; "" for root
         # loginTimeoutSeconds: 30  # default 30, at most 300
 ```
 
