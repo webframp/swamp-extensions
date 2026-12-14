@@ -18,6 +18,7 @@ import type { ServiceConfig } from "../config.ts";
 import {
   annotateSensitive,
   collectInputSecretNames,
+  markOpaqueInputSecrets,
   prepareResponseSchema,
   type ResponseSecrets,
 } from "./sensitivity.ts";
@@ -296,9 +297,8 @@ function extractOperation(
   if (operation.requestBody?.content) {
     const jsonContent = operation.requestBody.content["application/json"];
     if (jsonContent?.schema) {
-      requestBody = unwrapEnvelopeBody(
-        spec,
-        resolveSchema(spec, jsonContent.schema),
+      requestBody = anyOfBodyAsOneOf(
+        unwrapEnvelopeBody(spec, resolveSchema(spec, jsonContent.schema)),
       );
     }
   }
@@ -316,6 +316,7 @@ function extractOperation(
   // Flag secret-holding nodes so the type mapper can mark them, and reshape
   // the response schema so swamp can move its secrets into a vault.
   annotateSensitive(spec, requestBody);
+  requestBody = markOpaqueInputSecrets(spec, requestBody);
   for (const p of queryParams) annotateSensitive(spec, p.schema);
   const inputSecrets = collectInputSecretNames(spec, requestBody, queryParams);
   const prepared = prepareResponseSchema(spec, responseSchema, isCollection);
@@ -422,6 +423,21 @@ export function unwrapEnvelopeBody(
   const props = body.properties;
   if (!props || !ENVELOPE_FIELDS.every((f) => f in props)) return body;
   return resolveSchema(spec, props.result);
+}
+
+/**
+ * A body that is only an `anyOf` of variants (Access applications and
+ * identity providers) is generated as the `oneOf` union it amounts to for a
+ * request. Without this it has no properties to declare, its arguments schema
+ * is an empty z.object, and every key the caller passes is stripped, so the
+ * method sends `{}`.
+ *
+ * Exported for direct unit testing.
+ */
+export function anyOfBodyAsOneOf(body: SchemaObject): SchemaObject {
+  if (!body.anyOf || body.oneOf || body.properties) return body;
+  const { anyOf, ...rest } = body;
+  return { ...rest, oneOf: anyOf };
 }
 
 /**

@@ -1349,8 +1349,8 @@ export const model = {
       description: "Patch multiple Worker script secrets",
       arguments: z.object({
         script_name: z.string(),
-        secrets: z.record(z.string(), z.object({}).nullable()).optional()
-          .describe(
+        secrets: z.record(z.string(), z.object({}).passthrough().nullable())
+          .optional().describe(
             "Map of secret names to secret values: - Set to a secret object to create or u... Secret: pass a vault.get expression, never a literal value.",
           ).meta({ sensitive: true }),
         version_tags: z.record(z.string(), z.unknown()).optional().describe(

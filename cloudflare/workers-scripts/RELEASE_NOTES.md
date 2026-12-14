@@ -11,6 +11,9 @@ method name was already taken by another one, without a warning. It now names
 such an endpoint after its Cloudflare operationId, and fails instead of dropping
 one. Existing method names are unchanged.
 
+**Fixed:** `patch_script_secrets_bulk` emptied every entry of `secrets` before
+sending it, so it could not set a secret; entries now reach the API as given.
+
 **Changed:** Regenerated from the Cloudflare API schema pinned in #582, which
 this extension had not been regenerated from until now. GET methods now send the
 query arguments they accept; before, those arguments were accepted and ignored.

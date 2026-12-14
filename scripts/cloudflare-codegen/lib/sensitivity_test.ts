@@ -11,6 +11,7 @@ import {
   isSensitiveArgField,
   isSensitiveFieldName,
   isSensitiveResponseField,
+  markOpaqueInputSecrets,
   prepareResponseSchema,
   vaultablePaths,
 } from "./sensitivity.ts";
@@ -55,6 +56,7 @@ Deno.test("isSensitiveFieldName: flags credentials in snake_case and camelCase",
       "access_client_secret",
       "auth_code",
       "authCode",
+      "authcode",
       "epp_code",
       "authorization_code",
     ]
@@ -401,4 +403,43 @@ Deno.test("collectInputSecretNames: finds secrets nested in opaque $ref argument
     [{ name: "page_token", schema: { type: "string" } }],
   );
   assertEquals(names, ["password"]);
+});
+
+Deno.test("markOpaqueInputSecrets: marks an opaque argument holding a secret, without touching the spec", () => {
+  const spec = specWith({
+    oauth: {
+      type: "object",
+      properties: {
+        client_id: { type: "string" },
+        client_secret: { type: "string", "x-sensitive": true },
+      },
+    },
+    plain: { type: "object", properties: { name: { type: "string" } } },
+  });
+  const config = { allOf: [{ $ref: "#/components/schemas/oauth" }] };
+  const body: SchemaObject = {
+    type: "object",
+    properties: {
+      config,
+      label: { $ref: "#/components/schemas/plain" },
+      list: { type: "array", items: config },
+    },
+  };
+  const marked = markOpaqueInputSecrets(spec, body)!;
+  assertEquals(marked.properties!.config["x-swamp-sensitive"], true);
+  // An opaque field without a secret, and an array item, stay unmarked.
+  assertEquals(marked.properties!.label["x-swamp-sensitive"], undefined);
+  assertEquals(marked.properties!.list.items!["x-swamp-sensitive"], undefined);
+  // The input, which may be shared with the spec, is unchanged.
+  assertEquals((config as SchemaObject)["x-swamp-sensitive"], undefined);
+  assertEquals(body.properties!.config, config);
+});
+
+Deno.test("markOpaqueInputSecrets: returns the same schema when nothing is marked", () => {
+  const spec = specWith({});
+  const body: SchemaObject = {
+    type: "object",
+    properties: { name: { type: "string" } },
+  };
+  assertStrictEquals(markOpaqueInputSecrets(spec, body), body);
 });

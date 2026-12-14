@@ -497,6 +497,60 @@ function trimToKey(path: SensitivePath): SensitivePath {
 // ---------------------------------------------------------------------------
 
 /**
+ * Mark each opaque argument (a `$ref` or `allOf` the type mapper cannot
+ * expand) that holds a secret anywhere inside it as sensitive as a whole, so
+ * swamp redacts the value. Without this, an Access identity provider's
+ * `config.client_secret` or a Hyperdrive origin's `password` is accepted as
+ * plain data. Returns a copy wherever it marks something: nodes shared with
+ * the spec's components (and so with response schemas) are never changed.
+ */
+export function markOpaqueInputSecrets(
+  spec: OpenAPISpec,
+  schema: SchemaObject | undefined,
+  depth = 0,
+): SchemaObject | undefined {
+  if (!schema || depth > MAX_DEPTH || schema.$ref) return schema;
+  let changed = false;
+  // Only a named property can carry the mark: the type mapper marks fields,
+  // not array items, map values or union members. Those are searched for
+  // opaque properties deeper down, but never marked themselves.
+  const descend = (node: SchemaObject): SchemaObject => {
+    const next = markOpaqueInputSecrets(spec, node, depth + 1)!;
+    if (next !== node) changed = true;
+    return next;
+  };
+  const mark = (node: SchemaObject): SchemaObject => {
+    if (node["x-swamp-sensitive"]) return node;
+    if (isOpaque(node)) {
+      let found = false;
+      walkLeaves(spec, node, false, () => {
+        found = true;
+      }, [{ k: "_" }]);
+      if (!found) return node;
+      changed = true;
+      return { ...node, "x-swamp-sensitive": true };
+    }
+    return descend(node);
+  };
+  const result: SchemaObject = { ...schema };
+  if (schema.properties) {
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([k, v]) => [k, mark(v)]),
+    );
+  }
+  if (schema.items) result.items = descend(schema.items);
+  if (schema.oneOf) result.oneOf = schema.oneOf.map(descend);
+  if (schema.anyOf) result.anyOf = schema.anyOf.map(descend);
+  if (
+    schema.additionalProperties &&
+    typeof schema.additionalProperties === "object"
+  ) {
+    result.additionalProperties = descend(schema.additionalProperties);
+  }
+  return changed ? result : schema;
+}
+
+/**
  * Names of every secret a request accepts, for the README. Crosses `$ref`, so
  * it reports secrets nested inside opaque arguments too (a Hyperdrive origin's
  * `password`), which the arguments schema cannot mark individually.

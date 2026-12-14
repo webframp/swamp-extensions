@@ -134,7 +134,7 @@ const CreateSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -187,7 +187,7 @@ const UpdateSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -210,7 +210,7 @@ const GetStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -233,7 +233,7 @@ const RegistrarDomainTransferGetStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -256,7 +256,7 @@ const GetUpdateStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -371,7 +371,7 @@ const SandboxRegistrarDomainRegistrationCreateSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -424,7 +424,7 @@ const SandboxRegistrarDomainRegistrationUpdateSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -447,7 +447,7 @@ const SandboxRegistrarDomainRegistrationGetStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -470,7 +470,7 @@ const SandboxRegistrarDomainRegistrationGetUpdateStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -879,9 +879,19 @@ export const model = {
         // No id in the response and no path parameter to key on: name the
         // instance by a hash of the request, leaving out secret arguments.
         const secretArgs = new Set<string>(["auth_code"]);
-        const requestKey = Object.entries(args)
-          .filter(([k]) => !secretArgs.has(k))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const omitSecrets = (v: unknown): unknown =>
+          Array.isArray(v)
+            ? v.map(omitSecrets)
+            : v !== null && typeof v === "object"
+            ? Object.fromEntries(
+              Object.entries(v)
+                .filter(([k]) => !secretArgs.has(k))
+                .map(([k, x]) => [k, omitSecrets(x)]),
+            )
+            : v;
+        const requestKey = Object.entries(
+          omitSecrets(args) as Record<string, unknown>,
+        ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const created = result as { id?: unknown } | null | undefined;
         const id = sanitizeInstanceName(
           String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
@@ -1072,7 +1082,7 @@ export const model = {
           .describe(
             "Provides registry-specific contact extension values for the registrant. `GET ...",
           ),
-        contacts: z.object({}).optional(),
+        contacts: z.object({}).passthrough().optional(),
         domain_name: z.unknown(),
         privacy_mode: z.enum(["off", "redaction"]).optional().describe(
           "Sets the WHOIS privacy mode for the registration. Defaults to `redaction`. - ...",
@@ -1251,7 +1261,7 @@ export const model = {
           .describe(
             "Registry-specific contact extension values for the registrant. `GET /accounts...",
           ),
-        contacts: z.object({}).optional(),
+        contacts: z.object({}).passthrough().optional(),
         privacy_mode: z.enum(["off", "redaction"]).optional().describe(
           "WHOIS privacy mode to apply after transfer completes. Defaults to the extensi...",
         ),
@@ -1670,7 +1680,7 @@ export const model = {
           .describe(
             "Provides registry-specific contact extension values for the registrant. `GET ...",
           ),
-        contacts: z.object({}).optional(),
+        contacts: z.object({}).passthrough().optional(),
         domain_name: z.unknown(),
         privacy_mode: z.enum(["off", "redaction"]).optional().describe(
           "Sets the WHOIS privacy mode for the registration. Defaults to `redaction`. - ...",

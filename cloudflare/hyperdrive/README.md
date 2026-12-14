@@ -61,8 +61,8 @@ refuses to run any of its methods, reads included, until a vault exists
 
 | Method                                 | Secret inputs                      | Stored in a vault | Removed before storing |
 | -------------------------------------- | ---------------------------------- | ----------------- | ---------------------- |
-| `create_hyperdrive`                    | `access_client_secret`, `password` | —                 | —                      |
-| `update_hyperdrive`                    | `access_client_secret`, `password` | —                 | —                      |
+| `create_hyperdrive`                    | `origin`                           | —                 | —                      |
+| `update_hyperdrive`                    | `origin`                           | —                 | —                      |
 | `patch_hyperdrive`                     | `access_client_secret`, `password` | —                 | —                      |
 | `create_hyperdrive_database_signature` | —                                  | `signature`       | —                      |
 

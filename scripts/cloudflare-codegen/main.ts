@@ -20,7 +20,7 @@ import {
 } from "./lib/method_classifier.ts";
 import { generateTestSource } from "./lib/test_generator.ts";
 import { computeModelVersion, computeUpgradesBlock } from "./lib/upgrades.ts";
-import { movedEndpoints } from "./lib/endpoint_guard.ts";
+import { checkServiceMoves, unknownAllowances } from "./lib/endpoint_guard.ts";
 import {
   generateApiLib,
   generateDenoJson,
@@ -184,6 +184,10 @@ async function main() {
   const plan: PlannedExtension[] = [];
   const rejections: string[] = [];
   const moves: string[] = [];
+  const unusedAllowances = unknownAllowances(
+    opts.allowMoved,
+    groups.map((g) => g.config.name),
+  ).map((name) => `   • ${name}: no such service in this run`);
   let totalMethods = 0;
 
   for (const group of groups) {
@@ -222,21 +226,15 @@ async function main() {
       candidateSource,
       PLACEHOLDER,
     );
-    if (versionResult.existingContent) {
-      const allowed = new Set(
-        [...opts.allowMoved]
-          .filter((n) => n.startsWith(`${config.name}.`))
-          .map((n) => n.slice(config.name.length + 1)),
-      );
-      for (
-        const move of movedEndpoints(
-          versionResult.existingContent,
-          candidateSource,
-          allowed,
-        )
-      ) {
-        moves.push(`   • ${config.name}.${move}`);
-      }
+    const guard = checkServiceMoves(
+      config.name,
+      versionResult.existingContent,
+      candidateSource,
+      opts.allowMoved,
+    );
+    for (const move of guard.moves) moves.push(`   • ${move}`);
+    for (const name of guard.unusedAllowances) {
+      unusedAllowances.push(`   • ${name}: it does not move`);
     }
 
     // `--version` forces a specific version. When forced, unchanged models are
@@ -270,14 +268,25 @@ async function main() {
   }
 
   // Fail-fast before any write if a published method would call another
-  // endpoint: users who call it by name would silently get different behavior.
-  if (moves.length > 0) {
-    console.error(
-      `\n❌ ${moves.length} published method(s) would call a different ` +
-        `endpoint; no files were written:\n${moves.join("\n")}\n` +
-        `   If a move is intended, pass --allow-moved <service>.<method>[,...] ` +
-        `and say so in the release notes.`,
-    );
+  // endpoint (users who call it by name would silently get different
+  // behavior), or an --allow-moved entry matched nothing (a stale allowance
+  // would wave through a later, unintended move).
+  if (moves.length > 0 || unusedAllowances.length > 0) {
+    if (moves.length > 0) {
+      console.error(
+        `\n❌ ${moves.length} published method(s) would call a different ` +
+          `endpoint:\n${moves.join("\n")}\n` +
+          `   If a move is intended, pass --allow-moved ` +
+          `<service>.<method>[,...] and say so in the release notes.`,
+      );
+    }
+    if (unusedAllowances.length > 0) {
+      console.error(
+        `\n❌ ${unusedAllowances.length} --allow-moved entr(ies) matched no ` +
+          `move:\n${unusedAllowances.join("\n")}`,
+      );
+    }
+    console.error(`\nNo files were written.`);
     Deno.exit(1);
   }
 

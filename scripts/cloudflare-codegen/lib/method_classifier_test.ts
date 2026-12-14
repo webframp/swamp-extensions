@@ -10,6 +10,7 @@ import {
   generateMethodName,
   generateModelSource,
   planSecrets,
+  unionStripsVariants,
 } from "./method_classifier.ts";
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
 import { groupOperations } from "./service_grouper.ts";
@@ -653,6 +654,77 @@ Deno.test("generateModelSource: several scoping path parameters are hashed toget
   );
 });
 
+Deno.test("generateModelSource: a nested secret never reaches the request hash", async () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/transfer-check",
+    operationId: "api-shield-transfer-check",
+    summary: "Check transfer",
+    requestBody: {
+      type: "object",
+      properties: {
+        domains: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              domain_name: { type: "string" },
+              auth_code: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    responseSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+    inputSecrets: ["auth_code"],
+    // deno-lint-ignore no-explicit-any
+  } as any);
+  const group = makeGroup(op);
+  const source = generateModelSource(group, classifyServiceMethods(group), "1");
+  const dir = await Deno.makeTempDir();
+  const originalFetch = globalThis.fetch;
+  try {
+    await Deno.mkdir(`${dir}/_lib`);
+    await Deno.writeTextFile(`${dir}/_lib/api.ts`, generateApiLib());
+    await Deno.writeTextFile(`${dir}/model.ts`, source);
+    const { model } = await import(`file://${dir}/model.ts`);
+    globalThis.fetch = (() =>
+      Promise.resolve(Response.json({
+        success: true,
+        errors: [],
+        messages: [],
+        result: { ok: true },
+      }))) as typeof fetch;
+
+    const names: string[] = [];
+    const context = {
+      globalArgs: { apiToken: "t", zoneId: "z" },
+      writeResource: (_spec: string, instance: string) => {
+        names.push(instance);
+        return Promise.resolve({ name: instance });
+      },
+      logger: { info: () => {} },
+    };
+    const method = model.methods[classifyServiceMethods(group)[0].name];
+    for (const code of ["first-code", "second-code"]) {
+      await method.execute(
+        { domains: [{ domain_name: "example.com", auth_code: code }] },
+        context,
+      );
+    }
+    await method.execute(
+      { domains: [{ domain_name: "example.org", auth_code: "first-code" }] },
+      context,
+    );
+    // The code does not change the name; the domain still does.
+    assertEquals(names[0], names[1]);
+    assertEquals(names[0] === names[2], false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("generateModelSource: the request hash leaves secret arguments out", () => {
   const op = makeOp({
     httpMethod: "post",
@@ -673,6 +745,67 @@ Deno.test("generateModelSource: the request hash leaves secret arguments out", (
     src.includes('const secretArgs = new Set<string>(["password"]);'),
     true,
   );
+  // Only top-level secrets: the plain filter, as before nested secrets were
+  // handled, so instance names do not change.
+  assertEquals(src.includes("omitSecrets"), false);
+});
+
+Deno.test("generateModelSource: a secret named both at the top and nested is stripped at every depth", () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/tunnels",
+    operationId: "api-shield-set-psks",
+    summary: "Set PSKs",
+    requestBody: {
+      type: "object",
+      properties: {
+        psk: { type: "string" },
+        tunnels: {
+          type: "array",
+          items: { type: "object", properties: { psk: { type: "string" } } },
+        },
+      },
+    },
+    responseSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+    inputSecrets: ["psk"],
+    // deno-lint-ignore no-explicit-any
+  } as any);
+  const group = makeGroup(op);
+  const src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(src.includes("const omitSecrets"), true);
+});
+
+Deno.test("unionStripsVariants: an earlier variant that accepts a later one's input", () => {
+  const small = {
+    type: "object",
+    properties: { amount: { type: "integer" } },
+    required: ["amount"],
+  };
+  const large = {
+    type: "object",
+    properties: { amount: { type: "integer" }, card: { type: "string" } },
+    required: ["amount", "card"],
+  };
+  assertEquals(unionStripsVariants([small, large]), true);
+  // Most specific first: the larger variant never accepts the smaller input.
+  assertEquals(unionStripsVariants([large, small]), false);
+});
+
+Deno.test("unionStripsVariants: a discriminator field keeps variants apart", () => {
+  const init = {
+    type: "object",
+    properties: { action: { type: "string", enum: ["init"] } },
+    required: ["action"],
+  };
+  const ingest = {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["ingest"] },
+      filename: { type: "string" },
+    },
+    required: ["action", "filename"],
+  };
+  assertEquals(unionStripsVariants([init, ingest]), false);
 });
 
 Deno.test("generateModelSource: list output item schema gets .passthrough()", () => {

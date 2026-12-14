@@ -208,7 +208,11 @@ function objectToZod(
   }
 
   if (!schema.properties) {
-    return "z.object({})";
+    // An object that only composes others (`allOf: [{ $ref }]`) is not
+    // resolved this deep, so its fields are unknown here. A bare z.object({})
+    // would strip every key the caller passes, such as a registration's
+    // `contacts`; keep them instead.
+    return schema.allOf ? "z.object({}).passthrough()" : "z.object({})";
   }
 
   const required = opts.lenient

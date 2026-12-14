@@ -810,6 +810,32 @@ function generateExecuteBody(
 }
 
 /** Generate the arguments schema for a method */
+/**
+ * True when some variant of a union body would win a later variant's input
+ * and strip its extra keys: every field the earlier one requires is a field of
+ * the later one, which declares fields the earlier one lacks, and no shared
+ * enum field (a discriminator such as `action`) tells them apart. A body of
+ * the later shape would then reach the API without its extra fields.
+ *
+ * Exported for direct unit testing.
+ */
+export function unionStripsVariants(variants: SchemaObject[]): boolean {
+  const keys = variants.map((v) => Object.keys(v.properties ?? {}));
+  const discriminated = (a: SchemaObject, b: SchemaObject) =>
+    Object.entries(a.properties ?? {}).some(([k, pa]) => {
+      const pb = b.properties?.[k];
+      return pa.enum !== undefined && pb?.enum !== undefined &&
+        !pa.enum.some((v) => pb.enum!.includes(v));
+    });
+  return variants.some((earlier, i) =>
+    variants.slice(i + 1).some((later, d) =>
+      (earlier.required ?? []).every((k) => keys[i + 1 + d].includes(k)) &&
+      keys[i + 1 + d].some((k) => !keys[i].includes(k)) &&
+      !discriminated(earlier, later)
+    )
+  );
+}
+
 function generateArgsSchema(op: GroupedOperation): string {
   const fields: string[] = [];
   const seenFields = new Set<string>();
@@ -877,9 +903,17 @@ function generateArgsSchema(op: GroupedOperation): string {
   } else if (op.requestBody?.oneOf) {
     // Discriminated union request body (e.g., workers_secret with oneOf variants).
     // Expose the union as a required `body` argument using z.union.
-    const variantZods = op.requestBody.oneOf.map((variant) =>
-      schemaToZod(variant, ARG_ZOD_OPTIONS, 2)
-    );
+    // z.union keeps the first variant that parses and strips the keys it does
+    // not declare. Where an earlier variant accepts a later one's input, each
+    // object variant keeps every key it is given.
+    const loose = unionStripsVariants(op.requestBody.oneOf);
+    const variantZods = op.requestBody.oneOf.map((variant) => {
+      const zod = schemaToZod(variant, ARG_ZOD_OPTIONS, 2);
+      return loose && emitsObject(variant) && !variant.nullable &&
+          !variant["x-swamp-loose"]
+        ? `${zod}.passthrough()`
+        : zod;
+    });
     const desc = op.requestBody.description
       ? `.describe("${escapeStr(truncateStr(op.requestBody.description))}")`
       : "";
@@ -1188,6 +1222,47 @@ export function createInstanceSource(
   };
 }
 
+/** The argument names a method takes at the top level of `args`. */
+function topLevelArgNames(method: ClassifiedMethod): Set<string> {
+  const { operation } = method;
+  return new Set(
+    [
+      ...operation.pathParams.map((p) => p.name),
+      ...operation.queryParams.map((p) => p.name),
+      ...Object.keys(operation.requestBody?.properties ?? {}),
+    ].map(sanitizeFieldName),
+  );
+}
+
+/**
+ * Property names that occur below the top level of a method's request body,
+ * at any depth, as far as the body is resolved here. A secret under one of
+ * them must be stripped recursively before the request is hashed, even when
+ * the same name is also a top-level field. A secret that is not a top-level
+ * field at all sits deeper still, behind a `$ref` this walk cannot follow.
+ */
+function nestedBodyNames(method: ClassifiedMethod): Set<string> {
+  const names = new Set<string>();
+  const seen = new Set<SchemaObject>();
+  const walk = (schema: SchemaObject | undefined, nested: boolean) => {
+    if (!schema || seen.has(schema)) return;
+    seen.add(schema);
+    for (const [name, prop] of Object.entries(schema.properties ?? {})) {
+      if (nested) names.add(sanitizeFieldName(name));
+      walk(prop, true);
+    }
+    walk(schema.items, true);
+    if (typeof schema.additionalProperties === "object") {
+      walk(schema.additionalProperties, true);
+    }
+    for (const v of [...(schema.oneOf ?? []), ...(schema.anyOf ?? [])]) {
+      walk(v, nested);
+    }
+  };
+  walk(method.operation.requestBody, false);
+  return names;
+}
+
 function createInstanceStatement(
   method: ClassifiedMethod,
   config: ServiceConfig,
@@ -1216,10 +1291,34 @@ function createInstanceStatement(
       `${indent}    const secretArgs = new Set<string>(${
         JSON.stringify([...new Set(secretKeys)].sort())
       });`,
-      `${indent}    const requestKey = Object.entries(args)`,
-      `${indent}      .filter(([k]) => !secretArgs.has(k))`,
-      `${indent}      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));`,
     );
+    const topLevel = topLevelArgNames(method);
+    const nested = nestedBodyNames(method);
+    if (secretKeys.some((k) => !topLevel.has(k) || nested.has(k))) {
+      // A secret nested in the body (e.g. domains[].auth_code) must leave the
+      // hash too: an instance name derived from it is stored unredacted.
+      lines.push(
+        `${indent}    const omitSecrets = (v: unknown): unknown =>`,
+        `${indent}      Array.isArray(v)`,
+        `${indent}        ? v.map(omitSecrets)`,
+        `${indent}        : v !== null && typeof v === "object"`,
+        `${indent}        ? Object.fromEntries(`,
+        `${indent}          Object.entries(v)`,
+        `${indent}            .filter(([k]) => !secretArgs.has(k))`,
+        `${indent}            .map(([k, x]) => [k, omitSecrets(x)]),`,
+        `${indent}        )`,
+        `${indent}        : v;`,
+        `${indent}    const requestKey = Object.entries(`,
+        `${indent}      omitSecrets(args) as Record<string, unknown>,`,
+        `${indent}    ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));`,
+      );
+    } else {
+      lines.push(
+        `${indent}    const requestKey = Object.entries(args)`,
+        `${indent}      .filter(([k]) => !secretArgs.has(k))`,
+        `${indent}      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));`,
+      );
+    }
     fallbackExpr = `await shortHash(JSON.stringify(requestKey))`;
   }
   if (idFields.length === 0) {

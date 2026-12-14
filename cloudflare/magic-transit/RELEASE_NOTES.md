@@ -10,3 +10,7 @@
 endpoint whose method name was already taken by another one, without a warning.
 It now names such an endpoint after its Cloudflare operationId, and fails
 instead of dropping one. Existing methods are unchanged.
+
+**Fixed:** `create_magic_ipsec_tunnels_set_pre_shared_keys_for_ipsec_tunnels`
+named its stored instance by a hash that included each tunnel's `psk`. The hash
+now leaves the pre-shared keys out.

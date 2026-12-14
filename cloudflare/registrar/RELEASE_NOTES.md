@@ -29,6 +29,15 @@ was recorded in cleartext. It is now marked sensitive (pass it with a
 `vault.get` expression), as it is in the new
 `registrar_domain_transfer_in_create`.
 
+**Fixed:** `contacts` on `create`, `registrar_domain_transfer_in_create` and
+`sandbox_registrar_domain_registration_create` was an empty object, so any
+registrant or other contact you passed was silently dropped and Cloudflare used
+the account's default address-book entry. Contacts now reach the API as given.
+
+**Fixed:** `create_registrar_domain_discovery_transfer_check` named its stored
+instance by a hash that included each domain's `auth_code`. The hash now leaves
+the code out.
+
 **Changed:** Every sandbox method's description now ends in "(sandbox)".
 
 **Changed:** The six methods above now act on the live account. If you used them

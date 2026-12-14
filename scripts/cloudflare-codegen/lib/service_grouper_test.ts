@@ -4,6 +4,7 @@
 
 import { assertEquals } from "@std/assert";
 import {
+  anyOfBodyAsOneOf,
   groupOperations,
   pathHasPrefix,
   unwrapEnvelopeBody,
@@ -774,4 +775,13 @@ Deno.test("service_grouper: keeps endpoint with $ref requestBody pointing to JSO
   // The resolved requestBody schema should have been extracted
   assertEquals(op.requestBody?.properties?.enabled?.type, "boolean");
   assertEquals(op.requestBody?.properties?.cors?.type, "string");
+});
+
+Deno.test("anyOfBodyAsOneOf: an anyOf-only body becomes a oneOf union", () => {
+  const a = { type: "object", properties: { x: { type: "string" } } };
+  const b = { type: "object", properties: { y: { type: "string" } } };
+  assertEquals(anyOfBodyAsOneOf({ anyOf: [a, b] }), { oneOf: [a, b] });
+  // A body with its own properties is left alone.
+  const withProps = { anyOf: [a], properties: { z: { type: "string" } } };
+  assertEquals(anyOfBodyAsOneOf(withProps), withProps);
 });

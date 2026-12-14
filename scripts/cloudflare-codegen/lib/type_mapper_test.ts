@@ -114,6 +114,14 @@ Deno.test("type_mapper: empty object", () => {
   assertEquals(schemaToZod(schema), "z.object({})");
 });
 
+Deno.test("type_mapper: an unresolved allOf object keeps the caller's keys", () => {
+  const schema: SchemaObject = {
+    type: "object",
+    allOf: [{ $ref: "#/components/schemas/registrar_registration_contacts" }],
+  };
+  assertEquals(schemaToZod(schema), "z.object({}).passthrough()");
+});
+
 Deno.test("type_mapper: object with properties", () => {
   const schema: SchemaObject = {
     type: "object",
