@@ -203,7 +203,12 @@ export function resolveSchema(
       properties: {},
       required: [],
     };
-    for (const sub of schema.allOf) {
+    // A schema's own properties sit beside its allOf (`allOf: [base],
+    // properties: {extra}`) and apply on top of the composed parts.
+    const own: SchemaObject = {};
+    if (schema.properties) own.properties = schema.properties;
+    if (schema.required) own.required = schema.required;
+    for (const sub of [...schema.allOf, own]) {
       const resolved = resolveSchema(spec, sub, new Set(visited));
       if (resolved.properties) {
         merged.properties = { ...merged.properties, ...resolved.properties };

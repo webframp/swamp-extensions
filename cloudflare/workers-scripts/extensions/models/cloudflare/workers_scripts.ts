@@ -1286,12 +1286,12 @@ export const model = {
             type: z.enum(["secret_text"]),
           }),
           z.object({
-            algorithm: z.object({}),
+            algorithm: z.object({}).passthrough(),
             format: z.enum(["raw", "pkcs8", "spki", "jwk"]),
             key_base64: z.string().optional().describe(
               "Secret: pass a vault.get expression, never a literal value.",
             ).meta({ sensitive: true }),
-            key_jwk: z.object({}).optional().describe(
+            key_jwk: z.object({}).passthrough().optional().describe(
               "Secret: pass a vault.get expression, never a literal value.",
             ).meta({ sensitive: true }),
             name: z.unknown(),

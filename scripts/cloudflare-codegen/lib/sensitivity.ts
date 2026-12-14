@@ -521,7 +521,7 @@ export function markOpaqueInputSecrets(
   };
   const mark = (node: SchemaObject): SchemaObject => {
     if (node["x-swamp-sensitive"]) return node;
-    if (isOpaque(node)) {
+    if (hidesFields(node)) {
       let found = false;
       walkLeaves(spec, node, false, () => {
         found = true;
@@ -599,6 +599,17 @@ export function emitsObject(s: SchemaObject): boolean {
   if (s.enum || s.oneOf || s.anyOf) return false;
   if (!s.properties) return false;
   return s.type === undefined || s.type === "object";
+}
+
+/**
+ * True when the arguments schema cannot mark a secret inside this node field
+ * by field: the node is opaque, a union with an opaque member (which accepts
+ * anything), or an array of opaque items.
+ */
+function hidesFields(s: SchemaObject): boolean {
+  if (isOpaque(s)) return true;
+  if ((s.oneOf ?? s.anyOf)?.some(isOpaque)) return true;
+  return s.type === "array" && s.items !== undefined && isOpaque(s.items);
 }
 
 /** True when the type mapper can only emit this node as `z.unknown()`. */

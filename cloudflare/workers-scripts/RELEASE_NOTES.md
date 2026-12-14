@@ -14,6 +14,10 @@ one. Existing method names are unchanged.
 **Fixed:** `patch_script_secrets_bulk` emptied every entry of `secrets` before
 sending it, so it could not set a secret; entries now reach the API as given.
 
+**Fixed:** `put_script_secret` with `type: "secret_key"` sent `algorithm` and
+`key_jwk` as empty objects, so the key never reached Cloudflare. Both now arrive
+as given.
+
 **Changed:** Regenerated from the Cloudflare API schema pinned in #582, which
 this extension had not been regenerated from until now. GET methods now send the
 query arguments they accept; before, those arguments were accepted and ignored.

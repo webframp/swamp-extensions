@@ -294,7 +294,7 @@ export const model = {
             mtls: z.unknown().optional(),
             name: z.unknown(),
             origin_connection_limit: z.unknown().optional(),
-            integration: z.object({}).nullable().optional(),
+            integration: z.object({}).passthrough().nullable().optional(),
             origin: z.unknown().describe(
               "Secret: pass a vault.get expression, never a literal value.",
             ).meta({ sensitive: true }),
@@ -305,7 +305,7 @@ export const model = {
             name: z.unknown(),
             origin_connection_limit: z.unknown().optional(),
             integration: z.unknown(),
-            origin: z.object({}).nullable().optional(),
+            origin: z.object({}).passthrough().nullable().optional(),
           }),
         ]).describe(
           "A request to create a Hyperdrive configuration using exactly one of caller-su...",
@@ -457,7 +457,9 @@ export const model = {
         origin: z.union([
           z.unknown(),
           z.union([z.unknown(), z.unknown(), z.unknown()]),
-        ]).optional(),
+        ]).optional().describe(
+          "Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
         origin_connection_limit: z.unknown().optional(),
       }),
       execute: async (

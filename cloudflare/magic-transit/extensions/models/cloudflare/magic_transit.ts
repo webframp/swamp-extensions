@@ -7097,7 +7097,9 @@ export const model = {
         validate_only: z.boolean().optional().describe(
           "If `true`, only run validation without persisting changes.",
         ),
-        psks: z.array(z.unknown()).describe("List of tunnel ID and PSK pairs."),
+        psks: z.array(z.unknown()).describe(
+          "List of tunnel ID and PSK pairs. Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -7138,20 +7140,10 @@ export const model = {
 
         // No id in the response and no path parameter to key on: name the
         // instance by a hash of the request, leaving out secret arguments.
-        const secretArgs = new Set<string>(["psk"]);
-        const omitSecrets = (v: unknown): unknown =>
-          Array.isArray(v)
-            ? v.map(omitSecrets)
-            : v !== null && typeof v === "object"
-            ? Object.fromEntries(
-              Object.entries(v)
-                .filter(([k]) => !secretArgs.has(k))
-                .map(([k, x]) => [k, omitSecrets(x)]),
-            )
-            : v;
-        const requestKey = Object.entries(
-          omitSecrets(args) as Record<string, unknown>,
-        ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const secretArgs = new Set<string>(["psks"]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const created = result as { id?: unknown } | null | undefined;
         const id = sanitizeInstanceName(
           String(created?.id ?? await shortHash(JSON.stringify(requestKey))),

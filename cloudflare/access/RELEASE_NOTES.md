@@ -18,8 +18,23 @@ dropping one. Existing methods are unchanged.
 `update_an_access_identity_provider` always sent an empty body, because
 Cloudflare declares their bodies as a choice of shapes the generator turned into
 an argument schema with no fields. They now take a `body` argument holding the
-application, policy or identity provider, typed by its kind.
+application, policy or identity provider, typed by its kind. A policy keeps its
+approval, MFA, isolation, session and connection settings, which the generator
+used to drop because Cloudflare declares them beside a shared base.
+`create_an_access_reusable_policy` and `update_an_access_reusable_policy` take
+those settings too (`approval_groups`, `mfa_config`, and so on); before, they
+were missing from the arguments. Any object you pass inside a body keeps every
+key, so nothing is dropped on the way to the API.
 
-**Changed:** An identity provider's `config`, which holds its `client_secret`,
-is marked sensitive as a whole: pass it with a `vault.get` expression. Swamp
-redacts the entire `config`, not only the secret inside it.
+**Changed:** These arguments hold secrets and are now marked sensitive as a
+whole, so pass them with a `vault.get` expression: an identity provider's
+`config` (its `client_secret`), and an application's `saas_app` (the OIDC
+`client_secret`) and `scim_config`. Swamp redacts the entire value, not only the
+secret inside it.
+
+**Changed:** In an application body, swamp no longer fills in Cloudflare's
+defaults, such as `name: "App Launcher"` or `session_duration: "24h"`;
+Cloudflare applies them itself when a field is left out. An infrastructure
+application now requires the `type` and `target_criteria` the API requires.
+`update_user` sends each operation's `value` as given; before, an object value
+arrived empty.

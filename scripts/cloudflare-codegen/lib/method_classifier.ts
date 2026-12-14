@@ -14,7 +14,11 @@
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
 import { pathHasPrefix } from "./service_grouper.ts";
 import type { SchemaObject } from "./schema_fetcher.ts";
-import { schemaToZod, type TypeMapperOptions } from "./type_mapper.ts";
+import {
+  schemaToZod,
+  type TypeMapperOptions,
+  unionStripsVariants,
+} from "./type_mapper.ts";
 import { ZOD_VERSION } from "../config.ts";
 import type { ServiceConfig } from "../config.ts";
 import {
@@ -31,6 +35,7 @@ const ARG_ZOD_OPTIONS: TypeMapperOptions = {
   indent: 2,
   isSensitive: isSensitiveArgField,
   sensitiveHint: SECRET_ARG_HINT,
+  openEmptyObjects: true,
 };
 
 /** Type-mapper options for resource schemas: mark secrets for the vault. */
@@ -810,32 +815,6 @@ function generateExecuteBody(
 }
 
 /** Generate the arguments schema for a method */
-/**
- * True when some variant of a union body would win a later variant's input
- * and strip its extra keys: every field the earlier one requires is a field of
- * the later one, which declares fields the earlier one lacks, and no shared
- * enum field (a discriminator such as `action`) tells them apart. A body of
- * the later shape would then reach the API without its extra fields.
- *
- * Exported for direct unit testing.
- */
-export function unionStripsVariants(variants: SchemaObject[]): boolean {
-  const keys = variants.map((v) => Object.keys(v.properties ?? {}));
-  const discriminated = (a: SchemaObject, b: SchemaObject) =>
-    Object.entries(a.properties ?? {}).some(([k, pa]) => {
-      const pb = b.properties?.[k];
-      return pa.enum !== undefined && pb?.enum !== undefined &&
-        !pa.enum.some((v) => pb.enum!.includes(v));
-    });
-  return variants.some((earlier, i) =>
-    variants.slice(i + 1).some((later, d) =>
-      (earlier.required ?? []).every((k) => keys[i + 1 + d].includes(k)) &&
-      keys[i + 1 + d].some((k) => !keys[i].includes(k)) &&
-      !discriminated(earlier, later)
-    )
-  );
-}
-
 function generateArgsSchema(op: GroupedOperation): string {
   const fields: string[] = [];
   const seenFields = new Set<string>();
@@ -903,17 +882,16 @@ function generateArgsSchema(op: GroupedOperation): string {
   } else if (op.requestBody?.oneOf) {
     // Discriminated union request body (e.g., workers_secret with oneOf variants).
     // Expose the union as a required `body` argument using z.union.
-    // z.union keeps the first variant that parses and strips the keys it does
-    // not declare. Where an earlier variant accepts a later one's input, each
-    // object variant keeps every key it is given.
-    const loose = unionStripsVariants(op.requestBody.oneOf);
-    const variantZods = op.requestBody.oneOf.map((variant) => {
-      const zod = schemaToZod(variant, ARG_ZOD_OPTIONS, 2);
-      return loose && emitsObject(variant) && !variant.nullable &&
-          !variant["x-swamp-loose"]
-        ? `${zod}.passthrough()`
-        : zod;
-    });
+    // z.union keeps the first variant that parses, strips the keys it does
+    // not declare and fills in its defaults. Where an earlier variant accepts
+    // a later one's input, every object of every variant, at any depth, keeps
+    // the keys it is given and adds no defaults.
+    const variantOpts = unionStripsVariants(op.requestBody.oneOf)
+      ? { ...ARG_ZOD_OPTIONS, openObjects: true }
+      : ARG_ZOD_OPTIONS;
+    const variantZods = op.requestBody.oneOf.map((variant) =>
+      schemaToZod(variant, variantOpts, 2)
+    );
     const desc = op.requestBody.description
       ? `.describe("${escapeStr(truncateStr(op.requestBody.description))}")`
       : "";

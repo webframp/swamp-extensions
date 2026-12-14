@@ -12,5 +12,7 @@ It now names such an endpoint after its Cloudflare operationId, and fails
 instead of dropping one. Existing methods are unchanged.
 
 **Fixed:** `create_magic_ipsec_tunnels_set_pre_shared_keys_for_ipsec_tunnels`
-named its stored instance by a hash that included each tunnel's `psk`. The hash
-now leaves the pre-shared keys out.
+recorded its `psks` argument, which holds each tunnel's pre-shared key, as
+given, and named its stored instance by a hash that included the keys. `psks` is
+now marked sensitive, so pass it with a `vault.get` expression; swamp redacts
+the whole list, and the instance name no longer depends on it.

@@ -6425,7 +6425,7 @@ export const model = {
               }),
             }),
             properties: z.object({
-              conditions: z.object({}).optional(),
+              conditions: z.object({}).passthrough().optional(),
             }),
             type: z.enum(["conditional"]),
           }),
@@ -6846,7 +6846,7 @@ export const model = {
               }),
             }),
             properties: z.object({
-              conditions: z.object({}).optional(),
+              conditions: z.object({}).passthrough().optional(),
             }),
             type: z.enum(["conditional"]),
           }),
@@ -10124,7 +10124,7 @@ export const model = {
     create_workers_ai_post_run_generic: {
       description: "Run an AI model with request options",
       arguments: z.object({
-        input: z.object({}).describe(
+        input: z.object({}).passthrough().describe(
           "JSON object containing the selected model's input fields, such as prompt or m...",
         ),
         model: z.string().describe(
@@ -10193,20 +10193,20 @@ export const model = {
             text: z.string().min(1),
           }).passthrough(),
           z.object({
-            guidance: z.number().optional().default(7.5),
+            guidance: z.number().optional(),
             height: z.number().int().min(256).max(2048).optional(),
             image: z.array(z.number()).optional(),
             image_b64: z.string().optional(),
             mask: z.array(z.number()).optional(),
             negative_prompt: z.string().optional(),
-            num_steps: z.number().int().max(20).optional().default(20),
+            num_steps: z.number().int().max(20).optional(),
             prompt: z.string().min(1),
             seed: z.number().int().optional(),
-            strength: z.number().optional().default(1),
+            strength: z.number().optional(),
             width: z.number().int().min(256).max(2048).optional(),
           }).passthrough(),
           z.object({
-            lang: z.string().optional().default("en"),
+            lang: z.string().optional(),
             prompt: z.string().min(1),
           }).passthrough(),
           z.object({
@@ -10218,66 +10218,72 @@ export const model = {
               audio: z.array(z.number()),
               source_lang: z.string().optional(),
               target_lang: z.string().optional(),
-            }),
+            }).passthrough(),
           ]),
           z.union([
             z.string(),
             z.object({
               image: z.array(z.number()),
-            }),
+            }).passthrough(),
           ]),
           z.union([
             z.string(),
             z.object({
               image: z.array(z.number()).optional(),
-            }),
+            }).passthrough(),
           ]),
           z.union([
             z.object({
               frequency_penalty: z.number().min(-2).max(2).optional(),
               lora: z.string().optional(),
-              max_tokens: z.number().int().optional().default(256),
+              max_tokens: z.number().int().optional(),
               presence_penalty: z.number().min(-2).max(2).optional(),
               prompt: z.string().min(1),
-              raw: z.boolean().optional().default(false),
+              raw: z.boolean().optional(),
               repetition_penalty: z.number().min(0).max(2).optional(),
               response_format: z.object({
-                json_schema: z.object({}).optional(),
+                json_schema: z.object({}).passthrough().optional(),
                 type: z.enum(["json_object", "json_schema"]).optional(),
-              }).optional(),
+              }).passthrough().optional(),
               seed: z.number().int().min(1).max(9999999999).optional(),
-              stream: z.boolean().optional().default(false),
-              temperature: z.number().min(0).max(5).optional().default(0.6),
+              stream: z.boolean().optional(),
+              temperature: z.number().min(0).max(5).optional(),
               top_k: z.number().int().min(1).max(50).optional(),
               top_p: z.number().min(0.001).max(1).optional(),
-            }),
+            }).passthrough(),
             z.object({
               frequency_penalty: z.number().min(-2).max(2).optional(),
-              functions: z.array(z.object({
-                code: z.string(),
-                name: z.string(),
-              })).optional(),
-              max_tokens: z.number().int().optional().default(256),
-              messages: z.array(z.object({
-                content: z.union([
-                  z.string(),
-                  z.array(z.object({
-                    text: z.unknown().optional(),
-                    type: z.unknown().optional(),
-                  })),
-                ]),
-                role: z.string(),
-              })),
+              functions: z.array(
+                z.object({
+                  code: z.string(),
+                  name: z.string(),
+                }).passthrough(),
+              ).optional(),
+              max_tokens: z.number().int().optional(),
+              messages: z.array(
+                z.object({
+                  content: z.union([
+                    z.string(),
+                    z.array(
+                      z.object({
+                        text: z.unknown().optional(),
+                        type: z.unknown().optional(),
+                      }).passthrough(),
+                    ),
+                  ]),
+                  role: z.string(),
+                }).passthrough(),
+              ),
               presence_penalty: z.number().min(-2).max(2).optional(),
-              raw: z.boolean().optional().default(false),
+              raw: z.boolean().optional(),
               repetition_penalty: z.number().min(0).max(2).optional(),
               response_format: z.object({
-                json_schema: z.object({}).optional(),
+                json_schema: z.object({}).passthrough().optional(),
                 type: z.enum(["json_object", "json_schema"]).optional(),
-              }).optional(),
+              }).passthrough().optional(),
               seed: z.number().int().min(1).max(9999999999).optional(),
-              stream: z.boolean().optional().default(false),
-              temperature: z.number().min(0).max(5).optional().default(0.6),
+              stream: z.boolean().optional(),
+              temperature: z.number().min(0).max(5).optional(),
               tools: z.array(z.union([
                 z.object({
                   description: z.string(),
@@ -10286,8 +10292,8 @@ export const model = {
                     properties: z.record(z.string(), z.unknown()),
                     required: z.array(z.unknown()).optional(),
                     type: z.string(),
-                  }),
-                }),
+                  }).passthrough(),
+                }).passthrough(),
                 z.object({
                   function: z.object({
                     description: z.string(),
@@ -10296,46 +10302,46 @@ export const model = {
                       properties: z.unknown(),
                       required: z.unknown().optional(),
                       type: z.unknown(),
-                    }),
-                  }),
+                    }).passthrough(),
+                  }).passthrough(),
                   type: z.string(),
-                }),
+                }).passthrough(),
               ])).optional(),
               top_k: z.number().int().min(1).max(50).optional(),
               top_p: z.number().min(0.001).max(1).optional(),
-            }),
+            }).passthrough(),
           ]),
           z.object({
-            source_lang: z.string().optional().default("en"),
+            source_lang: z.string().optional(),
             target_lang: z.string(),
             text: z.string().min(1),
           }).passthrough(),
           z.object({
             input_text: z.string().min(1),
-            max_length: z.number().int().optional().default(1024),
+            max_length: z.number().int().optional(),
           }).passthrough(),
           z.union([
             z.string(),
             z.object({
               frequency_penalty: z.number().optional(),
               image: z.union([z.array(z.number()), z.string()]),
-              max_tokens: z.number().int().optional().default(512),
+              max_tokens: z.number().int().optional(),
               presence_penalty: z.number().optional(),
               prompt: z.string().optional(),
-              raw: z.boolean().optional().default(false),
+              raw: z.boolean().optional(),
               repetition_penalty: z.number().optional(),
               seed: z.number().optional(),
               temperature: z.number().optional(),
               top_k: z.number().optional(),
               top_p: z.number().optional(),
-            }),
+            }).passthrough(),
           ]),
           z.union([
             z.object({
               frequency_penalty: z.number().optional(),
               ignore_eos: z.boolean().optional(),
               image: z.string(),
-              max_tokens: z.number().int().optional().default(512),
+              max_tokens: z.number().int().optional(),
               presence_penalty: z.number().optional(),
               prompt: z.string().min(1),
               repetition_penalty: z.number().optional(),
@@ -10343,30 +10349,34 @@ export const model = {
               temperature: z.number().optional(),
               top_k: z.number().optional(),
               top_p: z.number().optional(),
-            }),
+            }).passthrough(),
             z.object({
               frequency_penalty: z.number().optional(),
               ignore_eos: z.boolean().optional(),
               image: z.string(),
-              max_tokens: z.number().int().optional().default(512),
-              messages: z.array(z.object({
-                content: z.union([
-                  z.string(),
-                  z.array(z.object({
-                    image_url: z.unknown().optional(),
-                    text: z.unknown().optional(),
-                    type: z.unknown(),
-                  })),
-                ]),
-                role: z.string(),
-              })),
+              max_tokens: z.number().int().optional(),
+              messages: z.array(
+                z.object({
+                  content: z.union([
+                    z.string(),
+                    z.array(
+                      z.object({
+                        image_url: z.unknown().optional(),
+                        text: z.unknown().optional(),
+                        type: z.unknown(),
+                      }).passthrough(),
+                    ),
+                  ]),
+                  role: z.string(),
+                }).passthrough(),
+              ),
               presence_penalty: z.number().optional(),
               repetition_penalty: z.number().optional(),
               seed: z.number().optional(),
               temperature: z.number().optional(),
               top_k: z.number().optional(),
               top_p: z.number().optional(),
-            }),
+            }).passthrough(),
           ]),
           z.object({
             image: z.string().min(1).optional(),

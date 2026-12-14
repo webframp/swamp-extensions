@@ -203,7 +203,7 @@ so the method deletes those before it stores the result.
 | Method                                                              | Secret inputs | Stored in a vault | Removed before storing            |
 | ------------------------------------------------------------------- | ------------- | ----------------- | --------------------------------- |
 | `create_ipsec_tunnels`                                              | `psk`         | —                 | —                                 |
-| `create_magic_ipsec_tunnels_set_pre_shared_keys_for_ipsec_tunnels`  | `psk`         | —                 | `successfully_applied_psks{}.psk` |
+| `create_magic_ipsec_tunnels_set_pre_shared_keys_for_ipsec_tunnels`  | `psks`        | —                 | `successfully_applied_psks{}.psk` |
 | `update_ipsec_tunnel`                                               | `psk`         | —                 | —                                 |
 | `magic_ipsec_tunnels_generate_pre_shared_key_psk_for_ipsec_tunnels` | —             | `psk`             | —                                 |
 

@@ -10,8 +10,8 @@ import {
   generateMethodName,
   generateModelSource,
   planSecrets,
-  unionStripsVariants,
 } from "./method_classifier.ts";
+import { unionStripsVariants } from "./type_mapper.ts";
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
 import { groupOperations } from "./service_grouper.ts";
 import { generateApiLib } from "./extension_generator.ts";

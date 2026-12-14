@@ -430,9 +430,34 @@ Deno.test("markOpaqueInputSecrets: marks an opaque argument holding a secret, wi
   // An opaque field without a secret, and an array item, stay unmarked.
   assertEquals(marked.properties!.label["x-swamp-sensitive"], undefined);
   assertEquals(marked.properties!.list.items!["x-swamp-sensitive"], undefined);
+  // The array itself is marked whole: its items cannot be marked field by
+  // field.
+  assertEquals(marked.properties!.list["x-swamp-sensitive"], true);
   // The input, which may be shared with the spec, is unchanged.
   assertEquals((config as SchemaObject)["x-swamp-sensitive"], undefined);
   assertEquals(body.properties!.config, config);
+});
+
+Deno.test("markOpaqueInputSecrets: marks a union with an opaque member holding a secret", () => {
+  const spec = specWith({
+    origin: {
+      type: "object",
+      properties: {
+        host: { type: "string" },
+        password: { type: "string", "x-sensitive": true },
+      },
+    },
+  });
+  const body: SchemaObject = {
+    type: "object",
+    properties: {
+      origin: { anyOf: [ref("origin"), { type: "object" }] },
+      plain: { oneOf: [{ type: "string" }, { type: "integer" }] },
+    },
+  };
+  const marked = markOpaqueInputSecrets(spec, body)!;
+  assertEquals(marked.properties!.origin["x-swamp-sensitive"], true);
+  assertEquals(marked.properties!.plain["x-swamp-sensitive"], undefined);
 });
 
 Deno.test("markOpaqueInputSecrets: returns the same schema when nothing is marked", () => {
