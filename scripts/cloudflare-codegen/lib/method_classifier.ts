@@ -814,6 +814,21 @@ function generateExecuteBody(
   return lines;
 }
 
+/**
+ * True when the request body is sent whole from a `body` argument: a union of
+ * shapes, or an object that declares no fields of its own (a free-form object
+ * or a map). Spreading such a body's fields into arguments would leave none,
+ * so every key the caller passes would be dropped.
+ *
+ * Exported for direct unit testing.
+ */
+export function sendsWholeBody(body: SchemaObject | undefined): boolean {
+  if (!body || body.type === "array") return false;
+  if (body.oneOf) return true;
+  if (body.properties) return false;
+  return body.type === "object" || body.additionalProperties !== undefined;
+}
+
 /** Generate the arguments schema for a method */
 function generateArgsSchema(op: GroupedOperation): string {
   const fields: string[] = [];
@@ -904,6 +919,17 @@ function generateArgsSchema(op: GroupedOperation): string {
           `  body: z.union([${variantZods.join(", ")}])${desc},`,
         );
       }
+    }
+  } else if (sendsWholeBody(op.requestBody)) {
+    // A free-form object or map body: its keys are the caller's to choose.
+    const desc = op.requestBody!.description
+      ? `.describe("${escapeStr(truncateStr(op.requestBody!.description))}")`
+      : "";
+    if (!seenFields.has("body")) {
+      seenFields.add("body");
+      fields.push(
+        `  body: ${schemaToZod(op.requestBody!, ARG_ZOD_OPTIONS, 2)}${desc},`,
+      );
     }
   } else if (op.requestBody?.properties) {
     const required = new Set(op.requestBody.required ?? []);
@@ -1365,7 +1391,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   let bodyFilter: string;
   if (reqBody?.type === "array") {
     bodyFilter = `\n${indent}    const body = args.items;`;
-  } else if (reqBody?.oneOf) {
+  } else if (sendsWholeBody(reqBody)) {
     bodyFilter = `\n${indent}    const body = args.body;`;
   } else if (excludeNames.length > 0) {
     bodyFilter = `\n${indent}    const body: Record<string, unknown> = {};
@@ -1430,13 +1456,14 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
 
   // Determine how to build the request body based on schema shape.
   // Bare-array bodies (exposed as `items` arg) must be sent as the raw array.
-  // oneOf union bodies (exposed as `body` arg) must be sent as the raw value.
+  // Union and free-form bodies (exposed as `body` arg) must be sent as the raw
+  // value.
   // Standard object bodies are built by filtering path/query params from args.
   let bodyFilter: string;
   const reqBody = method.operation.requestBody;
   if (reqBody?.type === "array") {
     bodyFilter = `\n${indent}    const body = args.items;`;
-  } else if (reqBody?.oneOf) {
+  } else if (sendsWholeBody(reqBody)) {
     bodyFilter = `\n${indent}    const body = args.body;`;
   } else if (excludeNames.length > 0) {
     bodyFilter = `\n${indent}    const body: Record<string, unknown> = {};
@@ -1495,7 +1522,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
     : "";
   const pathSuffix = hasQueryParams ? "${qs}" : "";
 
-  // Determine how to build the request body, matching the same array/oneOf/
+  // Determine how to build the request body, matching the same array/whole/
   // properties priority as generateArgsSchema so the declared arguments and
   // the value actually sent agree.
   let bodySetup = "";
@@ -1504,7 +1531,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   if (hasBody && reqBody?.type === "array") {
     bodySetup = `\n${indent}    const body = args.items;\n`;
     bodyArg = `\n${indent}      body,`;
-  } else if (hasBody && reqBody?.oneOf) {
+  } else if (hasBody && sendsWholeBody(reqBody)) {
     bodySetup = `\n${indent}    const body = args.body;\n`;
     bodyArg = `\n${indent}      body,`;
   } else if (hasBody && excludeNames.length > 0) {
@@ -1534,8 +1561,8 @@ ${indent}    return { dataHandles: [] };`;
  * response carries no content (a 204, or a 2xx with no JSON schema). It issues
  * the call for its side effect and persists nothing — storing an empty `{}`
  * under a constant instance name would be a data bug. Mirrors the
- * request-building of the create/update/action generators (array body, oneOf
- * union body, or flat body with path/query params excluded; query string
+ * request-building of the create/update/action generators (array body, whole
+ * union or free-form body, or flat body with path/query params excluded; query string
  * appended) but never calls writeResource and never derives an instance name.
  */
 function generateNoContentBody(
@@ -1572,7 +1599,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   if (hasBody && reqBody?.type === "array") {
     bodySetup = `\n${indent}    const body = args.items;\n`;
     bodyArg = `\n${indent}      body,`;
-  } else if (hasBody && reqBody?.oneOf) {
+  } else if (hasBody && sendsWholeBody(reqBody)) {
     bodySetup = `\n${indent}    const body = args.body;\n`;
     bodyArg = `\n${indent}      body,`;
   } else if (hasBody && excludeNames.length > 0) {
@@ -1634,7 +1661,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   if (hasBody && reqBody?.type === "array") {
     bodySetup = `\n${indent}    const body = args.items;\n`;
     bodyArg = `\n${indent}      body,`;
-  } else if (hasBody && reqBody?.oneOf) {
+  } else if (hasBody && sendsWholeBody(reqBody)) {
     bodySetup = `\n${indent}    const body = args.body;\n`;
     bodyArg = `\n${indent}      body,`;
   } else if (hasBody && excludeNames.length > 0) {

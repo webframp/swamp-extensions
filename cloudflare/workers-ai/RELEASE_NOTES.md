@@ -6,14 +6,18 @@ an argument schema with no fields. It now takes a `body` argument with `amount`
 and `threshold`, plus `payment_method_id` and `setup_idempotency_key` when a
 payment method is being set up.
 
-**Fixed:** `workers_ai_post_run_model` sent `{}` for every chat,
-text-generation, translation and summarization request, because the body matched
-an earlier model shape that declares none of those fields. Every body now
-reaches the model as given, including `messages`, `max_tokens`, `target_lang`
-and `response_format.json_schema`. Swamp no longer adds another shape's
-defaults, such as `num_steps: 20`, `guidance: 7.5` or `temperature: 0.6`; the
-model applies its own.
+**Fixed:** `workers_ai_post_run_model` sent the wrong body for most requests,
+because the body matched an earlier model's shape and was reduced to that
+shape's fields. Chat and summarization requests were sent as `{}`. A
+text-generation request lost `max_tokens` and gained image settings
+(`guidance: 7.5`, `num_steps: 20`, `strength: 1`). A translation request lost
+`source_lang` and `target_lang`. Every body now reaches the model as given,
+including `messages`, `max_tokens`, `target_lang` and
+`response_format.json_schema`, and swamp adds no defaults; the model applies its
+own.
 
 **Fixed:** `create_workers_ai_post_run_generic` always sent an empty `input`,
-and the `conditions` of dynamic routes arrived empty. Both now reach the API as
-given.
+the `conditions` of dynamic routes arrived empty, and
+`aig_config_test_providers` always sent an empty body. All three now reach the
+API as given; `aig_config_test_providers` takes its request as a `body`
+argument.

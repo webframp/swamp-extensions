@@ -15,4 +15,10 @@ instead of dropping one. Existing methods are unchanged.
 recorded its `psks` argument, which holds each tunnel's pre-shared key, as
 given, and named its stored instance by a hash that included the keys. `psks` is
 now marked sensitive, so pass it with a `vault.get` expression; swamp redacts
-the whole list, and the instance name no longer depends on it.
+the whole list. The instance name is still a hash of the tunnel IDs, without the
+keys.
+
+**Fixed:** `update_multiple_gre_tunnels`, `update_multiple_interconnects` and
+`update_multiple_ipsec_tunnels` always sent an empty body, because Cloudflare
+declares it without fields. They now take the request as a `body` argument and
+send it as given.

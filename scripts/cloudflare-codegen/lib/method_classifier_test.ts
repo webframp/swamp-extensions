@@ -10,6 +10,7 @@ import {
   generateMethodName,
   generateModelSource,
   planSecrets,
+  sendsWholeBody,
 } from "./method_classifier.ts";
 import { unionStripsVariants } from "./type_mapper.ts";
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
@@ -1211,4 +1212,42 @@ Deno.test("generateModelSource: apiToken describe leads with the vault and calls
   );
   assertEquals(source.includes("not redacted and is not recommended"), true);
   assertEquals(source.includes("overrides the CLOUDFLARE_API_TOKEN"), false);
+});
+
+Deno.test("sendsWholeBody: unions and field-less objects are sent whole", () => {
+  assertEquals(sendsWholeBody(undefined), false);
+  assertEquals(sendsWholeBody({ oneOf: [{ type: "string" }] }), true);
+  assertEquals(sendsWholeBody({ type: "object", required: ["id"] }), true);
+  assertEquals(
+    sendsWholeBody({ additionalProperties: { type: "string" } }),
+    true,
+  );
+  assertEquals(
+    sendsWholeBody({ type: "object", properties: { a: { type: "string" } } }),
+    false,
+  );
+  assertEquals(
+    sendsWholeBody({ type: "array", items: { type: "object" } }),
+    false,
+  );
+});
+
+Deno.test("generateModelSource: a free-form body is taken and sent as `body`", () => {
+  const op = makeOp({
+    httpMethod: "patch",
+    path: "/zones/{zone_id}/api_gateway/discovery/operations",
+    operationId: "api-shield-patch-discovered-operations",
+    summary: "Patch discovered operations",
+    requestBody: {
+      type: "object",
+      additionalProperties: {
+        type: "object",
+        properties: { state: { type: "string" } },
+      },
+    },
+  });
+  const group = makeGroup(op);
+  const src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertStringIncludes(src, "body: z.record(z.string(), z.object({");
+  assertStringIncludes(src, "args.body");
 });

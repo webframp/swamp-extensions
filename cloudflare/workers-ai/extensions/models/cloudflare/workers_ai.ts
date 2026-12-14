@@ -6306,6 +6306,7 @@ export const model = {
       arguments: z.object({
         gateway_id: z.string(),
         id: z.string(),
+        body: z.object({}).passthrough(),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -6323,11 +6324,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body: Record<string, unknown> = {};
-        const excludeKeys = new Set(["gateway_id", "id"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (!excludeKeys.has(k)) body[k] = v;
-        }
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,

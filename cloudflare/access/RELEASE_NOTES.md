@@ -23,8 +23,7 @@ approval, MFA, isolation, session and connection settings, which the generator
 used to drop because Cloudflare declares them beside a shared base.
 `create_an_access_reusable_policy` and `update_an_access_reusable_policy` take
 those settings too (`approval_groups`, `mfa_config`, and so on); before, they
-were missing from the arguments. Any object you pass inside a body keeps every
-key, so nothing is dropped on the way to the API.
+were missing from the arguments.
 
 **Changed:** These arguments hold secrets and are now marked sensitive as a
 whole, so pass them with a `vault.get` expression: an identity provider's
@@ -34,7 +33,7 @@ secret inside it.
 
 **Changed:** In an application body, swamp no longer fills in Cloudflare's
 defaults, such as `name: "App Launcher"` or `session_duration: "24h"`;
-Cloudflare applies them itself when a field is left out. An infrastructure
-application now requires the `type` and `target_criteria` the API requires.
-`update_user` sends each operation's `value` as given; before, an object value
-arrived empty.
+Cloudflare applies them itself when a field is left out. The infrastructure
+application shape now documents `type` and `target_criteria` as required;
+Cloudflare enforces them. `update_user` sends each operation's `value` as given;
+before, an object value arrived empty.

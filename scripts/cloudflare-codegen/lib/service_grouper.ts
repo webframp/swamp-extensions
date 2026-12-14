@@ -316,9 +316,12 @@ function extractOperation(
   // Flag secret-holding nodes so the type mapper can mark them, and reshape
   // the response schema so swamp can move its secrets into a vault.
   annotateSensitive(spec, requestBody);
-  requestBody = markOpaqueInputSecrets(spec, requestBody);
   for (const p of queryParams) annotateSensitive(spec, p.schema);
+  // Collected before an opaque argument is marked whole, so the names are the
+  // secrets themselves (`psk`, not the `psks` list holding them): the README
+  // lists them, and the instance-name hash leaves out only those leaves.
   const inputSecrets = collectInputSecretNames(spec, requestBody, queryParams);
+  requestBody = markOpaqueInputSecrets(spec, requestBody);
   const prepared = prepareResponseSchema(spec, responseSchema, isCollection);
 
   return {
