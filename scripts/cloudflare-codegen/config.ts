@@ -63,6 +63,12 @@ export interface ServiceConfig {
    * operation never takes a primary one's method name.
    */
   variantPathPrefixes?: string[];
+  /**
+   * Word appended to the description of each method under
+   * `variantPathPrefixes`, such as "sandbox", so a variant method never reads
+   * the same as the primary one it mirrors.
+   */
+  variantLabel?: string;
 }
 
 /**
@@ -211,6 +217,7 @@ export const SERVICES: ServiceConfig[] = [
       "Cloudflare Registrar — domain registration, transfers, contacts",
     pathPrefixes: ["/accounts/{account_id}/registrar"],
     variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    variantLabel: "sandbox",
     scope: "account",
     labels: ["cloudflare", "registrar", "domains"],
   },

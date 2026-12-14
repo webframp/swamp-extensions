@@ -5,6 +5,7 @@
  *   deno task generate              # Generate all configured services
  *   deno task generate -- --dry-run # Show what would be generated
  *   deno task generate -- --service r2,kv  # Generate specific services
+ *   deno task generate -- --allow-moved registrar.create  # Accept a moved endpoint
  *
  * @module
  */
@@ -19,6 +20,7 @@ import {
 } from "./lib/method_classifier.ts";
 import { generateTestSource } from "./lib/test_generator.ts";
 import { computeModelVersion, computeUpgradesBlock } from "./lib/upgrades.ts";
+import { movedEndpoints } from "./lib/endpoint_guard.ts";
 import {
   generateApiLib,
   generateDenoJson,
@@ -44,11 +46,16 @@ interface GenerateOptions {
    * are what consumers read to decide whether to upgrade.
    */
   notes?: string;
+  /**
+   * `<service>.<method>` names allowed to call a different endpoint than the
+   * model on disk does. Without one, such a move fails the run.
+   */
+  allowMoved: Set<string>;
 }
 
 function parseArgs(): GenerateOptions {
   const args = Deno.args;
-  const opts: GenerateOptions = { dryRun: false };
+  const opts: GenerateOptions = { dryRun: false, allowMoved: new Set() };
 
   for (let i = 0; i < args.length; i++) {
     switch (args[i]) {
@@ -70,6 +77,11 @@ function parseArgs(): GenerateOptions {
         break;
       case "--notes-file":
         opts.notes = Deno.readTextFileSync(args[++i]);
+        break;
+      case "--allow-moved":
+        for (const name of args[++i]?.split(",") ?? []) {
+          opts.allowMoved.add(name);
+        }
         break;
     }
   }
@@ -171,6 +183,7 @@ async function main() {
 
   const plan: PlannedExtension[] = [];
   const rejections: string[] = [];
+  const moves: string[] = [];
   let totalMethods = 0;
 
   for (const group of groups) {
@@ -209,6 +222,23 @@ async function main() {
       candidateSource,
       PLACEHOLDER,
     );
+    if (versionResult.existingContent) {
+      const allowed = new Set(
+        [...opts.allowMoved]
+          .filter((n) => n.startsWith(`${config.name}.`))
+          .map((n) => n.slice(config.name.length + 1)),
+      );
+      for (
+        const move of movedEndpoints(
+          versionResult.existingContent,
+          candidateSource,
+          allowed,
+        )
+      ) {
+        moves.push(`   • ${config.name}.${move}`);
+      }
+    }
+
     // `--version` forces a specific version. When forced, unchanged models are
     // NOT skipped below (see the skip condition) — they are rewritten and get a
     // catch-up upgrade entry, which appendGuarded rejects if the forced version
@@ -237,6 +267,18 @@ async function main() {
       upgradesBlock,
       existingContent: versionResult.existingContent,
     });
+  }
+
+  // Fail-fast before any write if a published method would call another
+  // endpoint: users who call it by name would silently get different behavior.
+  if (moves.length > 0) {
+    console.error(
+      `\n❌ ${moves.length} published method(s) would call a different ` +
+        `endpoint; no files were written:\n${moves.join("\n")}\n` +
+        `   If a move is intended, pass --allow-moved <service>.<method>[,...] ` +
+        `and say so in the release notes.`,
+    );
+    Deno.exit(1);
   }
 
   // Fail-fast before any write if the forced --version was rejected anywhere.

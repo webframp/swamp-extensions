@@ -33,31 +33,41 @@ swamp model create @webframp/cloudflare/registrar cf-registrar \
 
 ## Methods
 
-| Method                                                    | Description                       |
-| --------------------------------------------------------- | --------------------------------- |
-| `create_registrar_domain_discovery_check`                 | Check domain availability         |
-| `get_registrar_domain_discovery_search`                   | Search for available domains      |
-| `create_registrar_domain_discovery_transfer_check`        | Check domain transfer eligibility |
-| `list`                                                    | List extensions                   |
-| `get`                                                     | Get extension                     |
-| `registrar_domain_registration_list`                      | List Registrations                |
-| `create`                                                  | Create Registration               |
-| `registrar_domain_registration_get`                       | Get Registration                  |
-| `update`                                                  | Update Registration               |
-| `get_status`                                              | Get Registration Status           |
-| `registrar_domain_transfer_in_create`                     | Initiate Transfer                 |
-| `registrar_domain_transfer_get_status`                    | Get Transfer Status               |
-| `get_update_status`                                       | Get Update Status                 |
-| `create_sandbox_registrar_domain_discovery_check`         | Check domain availability         |
-| `get_sandbox_registrar_domain_discovery_search`           | Search for available domains      |
-| `sandbox_registrar_extension_list`                        | List extensions                   |
-| `sandbox_registrar_extension_get`                         | Get extension                     |
-| `sandbox_registrar_domain_registration_list`              | List Registrations                |
-| `sandbox_registrar_domain_registration_create`            | Create Registration               |
-| `sandbox_registrar_domain_registration_get`               | Get Registration                  |
-| `sandbox_registrar_domain_registration_update`            | Update Registration               |
-| `sandbox_registrar_domain_registration_get_status`        | Get Registration Status           |
-| `sandbox_registrar_domain_registration_get_update_status` | Get Update Status                 |
+| Method                                                    | Description                            |
+| --------------------------------------------------------- | -------------------------------------- |
+| `create_registrar_domain_discovery_check`                 | Check domain availability              |
+| `get_registrar_domain_discovery_search`                   | Search for available domains           |
+| `create_registrar_domain_discovery_transfer_check`        | Check domain transfer eligibility      |
+| `list`                                                    | List extensions                        |
+| `get`                                                     | Get extension                          |
+| `registrar_domain_registration_list`                      | List Registrations                     |
+| `create`                                                  | Create Registration                    |
+| `registrar_domain_registration_get`                       | Get Registration                       |
+| `update`                                                  | Update Registration                    |
+| `get_status`                                              | Get Registration Status                |
+| `registrar_domain_transfer_in_create`                     | Initiate Transfer                      |
+| `registrar_domain_transfer_get_status`                    | Get Transfer Status                    |
+| `get_update_status`                                       | Get Update Status                      |
+| `create_sandbox_registrar_domain_discovery_check`         | Check domain availability (sandbox)    |
+| `get_sandbox_registrar_domain_discovery_search`           | Search for available domains (sandbox) |
+| `sandbox_registrar_extension_list`                        | List extensions (sandbox)              |
+| `sandbox_registrar_extension_get`                         | Get extension (sandbox)                |
+| `sandbox_registrar_domain_registration_list`              | List Registrations (sandbox)           |
+| `sandbox_registrar_domain_registration_create`            | Create Registration (sandbox)          |
+| `sandbox_registrar_domain_registration_get`               | Get Registration (sandbox)             |
+| `sandbox_registrar_domain_registration_update`            | Update Registration (sandbox)          |
+| `sandbox_registrar_domain_registration_get_status`        | Get Registration Status (sandbox)      |
+| `sandbox_registrar_domain_registration_get_update_status` | Get Update Status (sandbox)            |
+
+## Secrets
+
+Pass every secret input as a `${{ vault.get("<vault>", "<KEY>") }}` expression,
+never as a literal value. Swamp then redacts it from logs and run records.
+
+| Method                                             | Secret inputs | Stored in a vault | Removed before storing |
+| -------------------------------------------------- | ------------- | ----------------- | ---------------------- |
+| `create_registrar_domain_discovery_transfer_check` | `auth_code`   | —                 | —                      |
+| `registrar_domain_transfer_in_create`              | `auth_code`   | —                 | —                      |
 
 ## Development
 

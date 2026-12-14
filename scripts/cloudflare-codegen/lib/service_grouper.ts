@@ -296,7 +296,10 @@ function extractOperation(
   if (operation.requestBody?.content) {
     const jsonContent = operation.requestBody.content["application/json"];
     if (jsonContent?.schema) {
-      requestBody = resolveSchema(spec, jsonContent.schema);
+      requestBody = unwrapEnvelopeBody(
+        spec,
+        resolveSchema(spec, jsonContent.schema),
+      );
     }
   }
 
@@ -398,6 +401,27 @@ function extractResponseSchema(
   }
 
   return { responseSchema, isCollection, hasSuccessResponseBody: true };
+}
+
+/** The fields of Cloudflare's response envelope. */
+const ENVELOPE_FIELDS = ["success", "errors", "messages", "result"];
+
+/**
+ * A request body the spec declares as a whole response envelope (`success`,
+ * `errors`, `messages`, `result`), as Cloudflare does for the Workers
+ * environment-settings PATCH, is the `result` schema: that is what the API
+ * reads. Generating from the envelope would make the envelope fields the
+ * method's arguments and leave the real settings unreachable.
+ *
+ * Exported for direct unit testing.
+ */
+export function unwrapEnvelopeBody(
+  spec: OpenAPISpec,
+  body: SchemaObject,
+): SchemaObject {
+  const props = body.properties;
+  if (!props || !ENVELOPE_FIELDS.every((f) => f in props)) return body;
+  return resolveSchema(spec, props.result);
 }
 
 /**

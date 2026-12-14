@@ -4,10 +4,12 @@
 (`GET /workers/scripts/{script_name}/settings`), and
 `worker_script_environment_get_settings` and
 `worker_script_environment_patch_settings` for a service environment's settings.
-The generator used to drop any endpoint whose method name was already taken by
-another one, without a warning. It now names such an endpoint after its
-Cloudflare operationId, and fails instead of dropping one. Existing method names
-are unchanged.
+The patch takes the settings themselves (`logpush`, `observability`, `tags`,
+`tail_consumers`); Cloudflare's spec declares its body as a response envelope,
+which the generator now unwraps. The generator used to drop any endpoint whose
+method name was already taken by another one, without a warning. It now names
+such an endpoint after its Cloudflare operationId, and fails instead of dropping
+one. Existing method names are unchanged.
 
 **Changed:** Regenerated from the Cloudflare API schema pinned in #582, which
 this extension had not been regenerated from until now. GET methods now send the

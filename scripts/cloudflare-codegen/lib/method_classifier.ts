@@ -337,14 +337,21 @@ function sanitizeMethodName(name: string): string {
  *
  * 1. Every operation tries its {@link generateMethodName} name, first come
  *    first served. Primary operations go before those under the service's
- *    `variantPathPrefixes`, and otherwise keep spec order, so a published
- *    method name never moves to a different operation.
+ *    `variantPathPrefixes`, and otherwise keep spec order, so for a given spec
+ *    every name that pass 1 assigned before keeps its operation.
  * 2. Each operation that lost its name in pass 1 is named after its full
  *    operationId, which the OpenAPI spec keeps unique, or, without one, after
  *    its HTTP method and path.
  *
  * A name still taken after pass 2 throws: generating would otherwise drop an
  * endpoint without a word.
+ *
+ * A changed spec can still hand a name to another operation, for example when
+ * the operation that held it is removed. main.ts refuses that through
+ * endpoint_guard.ts, which compares each name's endpoint with the model on
+ * disk.
+ *
+ * A variant operation's description ends in the service's `variantLabel`.
  */
 export function classifyServiceMethods(
   group: ServiceGroup,
@@ -391,12 +398,16 @@ export function classifyServiceMethods(
     entry.name = name;
   }
 
-  return named.map(({ op, type, name }) => ({
-    name: name!,
-    type,
-    description: op.summary || op.description || `${type} operation`,
-    operation: op,
-  }));
+  const label = group.config.variantLabel ?? "variant";
+  return named.map(({ op, type, name }) => {
+    const description = op.summary || op.description || `${type} operation`;
+    return {
+      name: name!,
+      type,
+      description: isVariant(op) ? `${description} (${label})` : description,
+      operation: op,
+    };
+  });
 }
 
 /**

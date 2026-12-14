@@ -6,6 +6,7 @@ import { assertEquals } from "@std/assert";
 import {
   groupOperations,
   pathHasPrefix,
+  unwrapEnvelopeBody,
   withTemplatePlaceholders,
 } from "./service_grouper.ts";
 import type { OpenAPISpec } from "./schema_fetcher.ts";
@@ -170,6 +171,56 @@ Deno.test("pathHasPrefix: matches whole path segments only", () => {
     pathHasPrefix("/accounts/{account_id}/registrar/x", `${prefix}/`),
     true,
   );
+  // A trailing slash on the prefix still matches the bare path.
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar", `${prefix}/`),
+    true,
+  );
+});
+
+Deno.test("service_grouper: excludePaths match whole path segments only", () => {
+  const service: ServiceConfig = {
+    name: "workers-scripts",
+    description: "Workers",
+    pathPrefixes: ["/accounts/{account_id}/workers"],
+    excludePaths: ["/accounts/{account_id}/workers/durable_objects"],
+    scope: "account",
+    labels: ["workers"],
+  };
+  const spec = makeMinimalSpec({
+    "/accounts/{account_id}/workers/durable_objects/namespaces": getOp("do"),
+    "/accounts/{account_id}/workers/durable_objects_x": getOp("sibling"),
+  });
+
+  const groups = groupOperations(spec, [service]);
+  assertEquals(groups[0].operations.map((o) => o.operationId), ["sibling"]);
+});
+
+Deno.test("unwrapEnvelopeBody: a response envelope used as a body becomes its result", () => {
+  const spec = makeMinimalSpec({});
+  const result = {
+    type: "object",
+    properties: { logpush: { type: "boolean" } },
+  };
+  const envelope = {
+    type: "object",
+    properties: {
+      errors: { type: "array" },
+      messages: { type: "array" },
+      success: { type: "boolean" },
+      result,
+    },
+  };
+  assertEquals(unwrapEnvelopeBody(spec, envelope), result);
+});
+
+Deno.test("unwrapEnvelopeBody: a body with some envelope-named fields is kept", () => {
+  const spec = makeMinimalSpec({});
+  const body = {
+    type: "object",
+    properties: { result: { type: "string" }, success: { type: "boolean" } },
+  };
+  assertEquals(unwrapEnvelopeBody(spec, body), body);
 });
 
 function getOp(operationId: string) {

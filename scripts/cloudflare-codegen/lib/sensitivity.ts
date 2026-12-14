@@ -101,6 +101,12 @@ const SENSITIVE_NAMES = new Set([
   "psk",
   "pre_shared_key",
   "stream_key",
+  // A domain's EPP/authorization code: whoever holds it can transfer the
+  // domain to another registrar.
+  "auth_code",
+  "authcode",
+  "epp_code",
+  "authorization_code",
 ]);
 
 /**

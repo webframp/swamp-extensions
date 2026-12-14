@@ -662,61 +662,61 @@ export const model = {
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_discovery_check": {
-      description: "Check domain availability",
+      description: "Check domain availability (sandbox)",
       schema: CreateSandboxRegistrarDomainDiscoveryCheckSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_discovery_search": {
-      description: "Search for available domains",
+      description: "Search for available domains (sandbox)",
       schema: GetSandboxRegistrarDomainDiscoverySearchSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_extension_list": {
-      description: "List extensions",
+      description: "List extensions (sandbox)",
       schema: SandboxRegistrarExtensionListSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
     "sandbox_registrar_extension_get": {
-      description: "Get extension",
+      description: "Get extension (sandbox)",
       schema: SandboxRegistrarExtensionGetSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_registration_list": {
-      description: "List Registrations",
+      description: "List Registrations (sandbox)",
       schema: SandboxRegistrarDomainRegistrationListSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
     "sandbox_registrar_domain_registration_create": {
-      description: "Create Registration",
+      description: "Create Registration (sandbox)",
       schema: SandboxRegistrarDomainRegistrationCreateSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_registration_get": {
-      description: "Get Registration",
+      description: "Get Registration (sandbox)",
       schema: SandboxRegistrarDomainRegistrationGetSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_registration_update": {
-      description: "Update Registration",
+      description: "Update Registration (sandbox)",
       schema: SandboxRegistrarDomainRegistrationUpdateSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_registration_get_status": {
-      description: "Get Registration Status",
+      description: "Get Registration Status (sandbox)",
       schema: SandboxRegistrarDomainRegistrationGetStatusSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "sandbox_registrar_domain_registration_get_update_status": {
-      description: "Get Update Status",
+      description: "Get Update Status (sandbox)",
       schema: SandboxRegistrarDomainRegistrationGetUpdateStatusSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
@@ -843,7 +843,9 @@ export const model = {
       description: "Check domain transfer eligibility",
       arguments: z.object({
         domains: z.array(z.object({
-          auth_code: z.string().optional(),
+          auth_code: z.string().optional().describe(
+            "Secret: pass a vault.get expression, never a literal value.",
+          ).meta({ sensitive: true }),
           domain_name: z.string(),
         })).describe(
           "List of domain objects to evaluate for transfer eligibility.",
@@ -876,7 +878,7 @@ export const model = {
 
         // No id in the response and no path parameter to key on: name the
         // instance by a hash of the request, leaving out secret arguments.
-        const secretArgs = new Set<string>([]);
+        const secretArgs = new Set<string>(["auth_code"]);
         const requestKey = Object.entries(args)
           .filter(([k]) => !secretArgs.has(k))
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -1240,8 +1242,8 @@ export const model = {
       arguments: z.object({
         domain_name: z.string().describe("Domain name to transfer."),
         auth_code: z.string().optional().describe(
-          "The EPP/authorization code from your current registrar, base64-encoded per RF...",
-        ),
+          "The EPP/authorization code from your current registrar, base64-encoded per RF... Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
         auto_renew: z.boolean().optional().describe(
           "Enable or disable automatic renewal after transfer. Defaults to `false` if om...",
         ),
@@ -1370,7 +1372,7 @@ export const model = {
       },
     },
     create_sandbox_registrar_domain_discovery_check: {
-      description: "Check domain availability",
+      description: "Check domain availability (sandbox)",
       arguments: z.object({
         domains: z.array(z.string()).describe(
           "List of fully qualified domain names (FQDNs) to check for availability. Each ...",
@@ -1424,7 +1426,7 @@ export const model = {
       },
     },
     get_sandbox_registrar_domain_discovery_search: {
-      description: "Search for available domains",
+      description: "Search for available domains (sandbox)",
       arguments: z.object({
         q: z.string().optional().describe(
           'The search term to find domain suggestions. Accepts keywords, phrases, or full domain names. - Phrases: "coffee shop" returns coffeeshop.com, mycoffeeshop.net, etc. - Domain names: "example.com" returns example.com and variations across extensions ',
@@ -1489,7 +1491,7 @@ export const model = {
       },
     },
     sandbox_registrar_extension_list: {
-      description: "List extensions",
+      description: "List extensions (sandbox)",
       arguments: z.object({
         name: z.string().optional().describe(
           "Filter extensions by exact name match. For example, `name=com` returns only the `com` extension. ",
@@ -1555,7 +1557,7 @@ export const model = {
       },
     },
     sandbox_registrar_extension_get: {
-      description: "Get extension",
+      description: "Get extension (sandbox)",
       arguments: z.object({
         extension: z.string().describe(
           "The extension name (e.g., `com`, `co.uk`).",
@@ -1592,7 +1594,7 @@ export const model = {
       },
     },
     sandbox_registrar_domain_registration_list: {
-      description: "List Registrations",
+      description: "List Registrations (sandbox)",
       arguments: z.object({
         sort_by: z.enum(["registry_created_at", "registry_expires_at", "name"])
           .optional().describe(
@@ -1656,7 +1658,7 @@ export const model = {
       },
     },
     sandbox_registrar_domain_registration_create: {
-      description: "Create Registration",
+      description: "Create Registration (sandbox)",
       arguments: z.object({
         acknowledgements: z.record(z.string(), z.unknown()).optional().describe(
           "Provides user acknowledgements for a specific extension or premium registrati...",
@@ -1725,7 +1727,7 @@ export const model = {
       },
     },
     sandbox_registrar_domain_registration_get: {
-      description: "Get Registration",
+      description: "Get Registration (sandbox)",
       arguments: z.object({
         domain_name: z.string().describe("Domain name to retrieve."),
       }),
@@ -1763,7 +1765,7 @@ export const model = {
       },
     },
     sandbox_registrar_domain_registration_update: {
-      description: "Update Registration",
+      description: "Update Registration (sandbox)",
       arguments: z.object({
         domain_name: z.string().describe("Domain name to update."),
         auto_renew: z.boolean().optional().describe(
@@ -1812,7 +1814,7 @@ export const model = {
       },
     },
     sandbox_registrar_domain_registration_get_status: {
-      description: "Get Registration Status",
+      description: "Get Registration Status (sandbox)",
       arguments: z.object({
         domain_name: z.string(),
       }),
@@ -1850,7 +1852,7 @@ export const model = {
       },
     },
     sandbox_registrar_domain_registration_get_update_status: {
-      description: "Get Update Status",
+      description: "Get Update Status (sandbox)",
       arguments: z.object({
         domain_name: z.string(),
       }),

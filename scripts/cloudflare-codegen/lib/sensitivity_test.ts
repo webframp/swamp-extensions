@@ -53,6 +53,10 @@ Deno.test("isSensitiveFieldName: flags credentials in snake_case and camelCase",
       "psk",
       "streamKey",
       "access_client_secret",
+      "auth_code",
+      "authCode",
+      "epp_code",
+      "authorization_code",
     ]
   ) {
     assertEquals(isSensitiveFieldName(n), true, n);

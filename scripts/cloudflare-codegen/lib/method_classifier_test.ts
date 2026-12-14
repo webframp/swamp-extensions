@@ -256,6 +256,45 @@ Deno.test("method_classifier: variant operations name their methods after primar
   );
 });
 
+Deno.test("method_classifier: a variant method's description carries the variant label", () => {
+  const config: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    variantLabel: "sandbox",
+    scope: "account",
+    labels: ["registrar"],
+  };
+
+  // The variant operation has no primary twin, so it keeps its pass-1 name;
+  // only the description tells a reader it is the sandbox.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({
+        path: "/accounts/{account_id}/registrar-sandbox/extensions",
+        operationId: "sandbox-registrar-extension-list",
+        summary: "List Extensions",
+        isCollection: true,
+      }),
+      makeOp({
+        path: "/accounts/{account_id}/registrar/domain-search",
+        operationId: "registrar-domain-search",
+        summary: "Search Domains",
+      }),
+    ],
+  };
+
+  assertEquals(
+    classifyServiceMethods(group).map((m) => [m.name, m.description]),
+    [
+      ["get_registrar_domain_search", "Search Domains"],
+      ["list", "List Extensions (sandbox)"],
+    ],
+  );
+});
+
 Deno.test("method_classifier: classifies all method types correctly", () => {
   const config: ServiceConfig = {
     name: "r2",

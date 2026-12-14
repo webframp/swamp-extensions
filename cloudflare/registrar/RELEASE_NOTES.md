@@ -23,6 +23,14 @@ or change domains on the account. They now call the live
 `create_sandbox_registrar_domain_discovery_check` and
 `get_sandbox_registrar_domain_discovery_search` keep their names.
 
+**Fixed:** The domain's EPP/authorization code (`auth_code`) in
+`create_registrar_domain_discovery_transfer_check` was a plain argument, so it
+was recorded in cleartext. It is now marked sensitive (pass it with a
+`vault.get` expression), as it is in the new
+`registrar_domain_transfer_in_create`.
+
+**Changed:** Every sandbox method's description now ends in "(sandbox)".
+
 **Changed:** The six methods above now act on the live account. If you used them
 to test an integration against the sandbox, switch to the `sandbox_registrar_*`
 methods: `create` now registers, and bills for, a real domain.

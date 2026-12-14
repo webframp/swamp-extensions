@@ -1968,12 +1968,12 @@ export const model = {
       arguments: z.object({
         service_name: z.string(),
         environment_name: z.string(),
-        errors: z.unknown(),
-        messages: z.unknown(),
-        success: z.union([z.literal(true)]).describe(
-          "Whether the API call was successful.",
+        logpush: z.unknown().optional(),
+        observability: z.unknown().optional(),
+        tags: z.unknown().optional(),
+        tail_consumers: z.array(z.unknown()).nullable().optional().describe(
+          "List of Workers that will consume logs from the attached Worker.",
         ),
-        result: z.unknown(),
       }),
       execute: async (
         args: Record<string, unknown>,
