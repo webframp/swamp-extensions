@@ -54,6 +54,7 @@ swamp model create @webframp/cloudflare/queues cf-queues \
 | `create_queues_pull_messages`   | Pull Queue Messages                |
 | `create_queues_purge_messages`  | Purge Peeked Queue Messages        |
 | `get_metrics`                   | Get Queue Metrics                  |
+| `queues_purge_get`              | Get Queue Purge Status             |
 | `create_queues_purge`           | Purge Queue                        |
 
 ## Development

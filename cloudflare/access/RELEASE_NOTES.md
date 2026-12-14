@@ -1,9 +1,12 @@
-## 2026.11.26.1
+## 2026.12.14.1
 
-**Fixed:** GET methods that declare query parameters ignored them: the request went out without the filters, so a call always returned the unfiltered default. Affected: `get_mcp_portals_api_portal_tool_call_timeseries`, `get_mcp_portals_api_server_tool_call_timeseries`, `get_mcp_portals_api_account_tool_call_timeseries`. They now send their query parameters, and a call that supplies any writes its own instance (suffixed with a hash of the query) instead of overwriting the shared one. Calls without query arguments keep their existing instance names.
-
-**Added:** SCIM user and group resource methods, user population methods (`list_user_populations`, `create_user_population`, `get_user_population`, `update_user_population`, `delete_user_population`), trust settings methods, `list_users`, `delete_passkey`, MCP portal tool-call timeseries and effective redirect URI methods, custom page template validation, and Zero Trust organization update methods (22 methods).
-
-**Changed:** `create_portals` changed argument type: `servers`. `update_portals` changed argument type: `servers`. `update_servers` changed argument type: `updated_prompts`, `updated_tools`. `create_an_access_policy` no longer takes `precedence`, `decision`, `exclude`, `include`, `name`, `require`. `update_an_access_policy` no longer takes `precedence`, `decision`, `exclude`, `include`, `name`, `require`. `create_your_zero_trust_organization` changed argument type: `auth_domain`, `name`. `create_user` now calls `POST /access/user_populations/{user_population_id}/users`; requires `user_population_id`; no longer takes `email`. `get_user` now calls `GET /access/user_populations/{user_population_id}/users/{user_id}`; requires `user_population_id`. `update_user` now calls `PATCH /access/user_populations/{user_population_id}/users/{user_id}`; requires `user_population_id`; no longer takes `email`, `name`. `delete_user` now calls `DELETE /access/user_populations/{user_population_id}/users/{user_id}`; requires `user_population_id`. The `user` resource now declares the SCIM user shape (`displayName`, `emails`, `externalId`, `userName`) instead of the earlier seat fields; users stored earlier still read because the schema is loose.
-
-**Upgrade note:** Regenerated from the current Cloudflare OpenAPI spec (api-schemas df5b788). Callers of the methods listed under Changed must update their arguments. Other methods are unchanged.
+**Added:** Eight endpoints that had no method:
+`access_applications_patch_update_access_application_settings` (PATCH an
+application's settings), `access_idp_federation_grants_list`,
+`access_jit_request_logs_list`, `access_jit_request_logs_get`, and
+`zero_trust_users_create_user`, `zero_trust_users_get_user`,
+`zero_trust_users_update_user` and `zero_trust_users_delete_user` for
+account-level users (`/access/users`). The generator used to drop any endpoint
+whose method name was already taken by another one, without a warning. It now
+names such an endpoint after its Cloudflare operationId, and fails instead of
+dropping one. Existing methods are unchanged.

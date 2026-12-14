@@ -2640,6 +2640,26 @@ const GetScimUserResourceSchema = z.object({
   ),
 }).passthrough();
 
+const AccessIdpFederationGrantsListItemSchema = z.object({
+  created_at: z.unknown().optional(),
+  id: z.unknown().optional().describe("UID of the IdP federation grant."),
+  idp_id: z.string().optional().describe(
+    "UID of the identity provider being federated.",
+  ),
+}).passthrough();
+
+const AccessIdpFederationGrantsListSchema = z.object({
+  items: z.array(AccessIdpFederationGrantsListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 const CreateSchema = z.object({
   created_at: z.unknown().optional(),
   id: z.unknown().optional().describe("UID of the IdP federation grant."),
@@ -2691,6 +2711,61 @@ const GetAccessAuthenticationLogsSchema = z.object({
     "Extension that collected this data",
   ),
 });
+
+const AccessJitRequestLogsListItemSchema = z.object({
+  app_aud: z.string().optional().describe(
+    "Audience of the Access application.",
+  ),
+  app_hostname: z.string().optional(),
+  approvals_received: z.number().int().optional().describe(
+    "Number of unique actors who approved the request.",
+  ),
+  approver_emails: z.array(z.string()).optional().describe(
+    "Unique actors who approved the request.",
+  ),
+  created_at: z.unknown().optional(),
+  expires_at: z.unknown().optional(),
+  knock_request_id: z.string().optional().describe(
+    "Unique identifier for the JIT request.",
+  ),
+  purpose_justification: z.string().optional(),
+  requester_email: z.string().optional(),
+  status: z.unknown().optional(),
+}).passthrough();
+
+const AccessJitRequestLogsListSchema = z.object({
+  items: z.array(AccessJitRequestLogsListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const AccessJitRequestLogsGetSchema = z.object({
+  app_aud: z.string().optional().describe(
+    "Audience of the Access application.",
+  ),
+  app_hostname: z.string().optional(),
+  approvals_received: z.number().int().optional().describe(
+    "Number of unique actors who approved the request.",
+  ),
+  approver_emails: z.array(z.string()).optional().describe(
+    "Unique actors who approved the request.",
+  ),
+  created_at: z.unknown().optional(),
+  expires_at: z.unknown().optional(),
+  knock_request_id: z.string().optional().describe(
+    "Unique identifier for the JIT request.",
+  ),
+  purpose_justification: z.string().optional(),
+  requester_email: z.string().optional(),
+  status: z.unknown().optional(),
+  events: z.array(z.unknown()).optional(),
+}).passthrough();
 
 const AccessScimUpdateLogsItemSchema = z.object({
   cf_resource_id: z.string().optional().describe(
@@ -3158,6 +3233,48 @@ const GetUsersSchema = z.object({
   ),
 });
 
+const ZeroTrustUsersCreateUserSchema = z.object({
+  access_seat: z.unknown().optional(),
+  active_device_count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  email: z.unknown().optional(),
+  gateway_seat: z.unknown().optional(),
+  id: z.unknown().optional(),
+  last_successful_login: z.unknown().optional(),
+  name: z.unknown().optional(),
+  seat_uid: z.unknown().optional(),
+  uid: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustUsersGetUserSchema = z.object({
+  access_seat: z.unknown().optional(),
+  active_device_count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  email: z.unknown().optional(),
+  gateway_seat: z.unknown().optional(),
+  id: z.unknown().optional(),
+  last_successful_login: z.unknown().optional(),
+  name: z.unknown().optional(),
+  seat_uid: z.unknown().optional(),
+  uid: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustUsersUpdateUserSchema = z.object({
+  access_seat: z.unknown().optional(),
+  active_device_count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  email: z.unknown().optional(),
+  gateway_seat: z.unknown().optional(),
+  id: z.unknown().optional(),
+  last_successful_login: z.unknown().optional(),
+  name: z.unknown().optional(),
+  seat_uid: z.unknown().optional(),
+  uid: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
 const GetActiveSessionsItemSchema = z.object({
   expiration: z.number().int().optional(),
   metadata: z.object({
@@ -3281,7 +3398,7 @@ const GetLastSeenIdentitySchema = z.object({
 /** Cloudflare Access (Zero Trust) — applications, policies, identity providers, certificates */
 export const model = {
   type: "@webframp/cloudflare/access",
-  version: "2026.11.26.1",
+  version: "2026.12.14.1",
   globalArguments: GlobalArgsSchema,
 
   upgrades: [
@@ -3365,6 +3482,12 @@ export const model = {
     },
     {
       toVersion: "2026.11.26.1",
+      description:
+        "Regenerated by codegen; stored attributes unchanged, no migration required",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.14.1",
       description:
         "Regenerated by codegen; stored attributes unchanged, no migration required",
       upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -3600,6 +3723,12 @@ export const model = {
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
+    "access_idp_federation_grants_list": {
+      description: "List IdP federation grants",
+      schema: AccessIdpFederationGrantsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
     "create": {
       description: "Create an IdP federation grant",
       schema: CreateSchema,
@@ -3629,6 +3758,18 @@ export const model = {
       schema: GetAccessAuthenticationLogsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
+    },
+    "access_jit_request_logs_list": {
+      description: "List Access JIT request logs",
+      schema: AccessJitRequestLogsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "access_jit_request_logs_get": {
+      description: "Get an Access JIT request log",
+      schema: AccessJitRequestLogsGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
     },
     "access_scim_update_logs": {
       description: "List Access SCIM update logs",
@@ -3803,6 +3944,24 @@ export const model = {
       schema: GetUsersSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
+    },
+    "zero_trust_users_create_user": {
+      description: "Create a user",
+      schema: ZeroTrustUsersCreateUserSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_users_get_user": {
+      description: "Get a user",
+      schema: ZeroTrustUsersGetUserSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_users_update_user": {
+      description: "Update a user",
+      schema: ZeroTrustUsersUpdateUserSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
     },
     "get_active_sessions": {
       description: "Get active sessions",
@@ -5548,6 +5707,49 @@ export const model = {
         return { dataHandles: [] };
       },
     },
+    access_applications_patch_update_access_application_settings: {
+      description: "Update Access application settings",
+      arguments: z.object({
+        app_id: z.string(),
+        allow_iframe: z.unknown().optional(),
+        skip_interstitial: z.unknown().optional(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["app_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        await cfApi(
+          apiToken,
+          "PATCH",
+          `/accounts/${accountId}/access/apps/${args.app_id}/settings`,
+          body,
+        );
+
+        context.logger.info(
+          "Executed access_applications_patch_update_access_application_settings",
+          {},
+        );
+        return { dataHandles: [] };
+      },
+    },
     get_access_applications_test_access_policies: {
       description: "Test Access policies",
       arguments: z.object({
@@ -7135,6 +7337,64 @@ export const model = {
         return { dataHandles: [] };
       },
     },
+    access_idp_federation_grants_list: {
+      description: "List IdP federation grants",
+      arguments: z.object({}),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/access/idp_federation_grants`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "access_idp_federation_grants_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} access_idp_federation_grants_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
     create: {
       description: "Create an IdP federation grant",
       arguments: z.object({
@@ -7465,6 +7725,111 @@ export const model = {
         context.logger.info("Found {count} get_access_authentication_logs", {
           count: results.length,
         });
+        return { dataHandles: [handle] };
+      },
+    },
+    access_jit_request_logs_list: {
+      description: "List Access JIT request logs",
+      arguments: z.object({
+        per_page: z.number().optional(),
+        status: z.string().optional(),
+        search: z.string().optional().describe(
+          "Case-insensitive search over request ID, requester email, application audience, and application hostname.",
+        ),
+        since: z.string().optional().describe(
+          "The earliest request timestamp to query. Defaults to 366 days before the current time.",
+        ),
+        until: z.string().optional().describe(
+          "The latest request timestamp to query. Defaults to the current time.",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/access/logs/jit_requests`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "access_jit_request_logs_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} access_jit_request_logs_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    access_jit_request_logs_get: {
+      description: "Get an Access JIT request log",
+      arguments: z.object({
+        knock_request_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/access/logs/jit_requests/${args.knock_request_id}`,
+        );
+
+        const handle = await context.writeResource(
+          "access_jit_request_logs_get",
+          sanitizeInstanceName(String(args.knock_request_id)),
+          result,
+        );
+        context.logger.info("Fetched access_jit_request_logs_get", {});
         return { dataHandles: [handle] };
       },
     },
@@ -9682,6 +10047,175 @@ export const model = {
           count: results.length,
         });
         return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_create_user: {
+      description: "Create a user",
+      arguments: z.object({
+        email: z.unknown(),
+        name: z.unknown().optional(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body = args;
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/access/users`,
+          body,
+        );
+
+        // No id in the response and no path parameter to key on: name the
+        // instance by a hash of the request, leaving out secret arguments.
+        const secretArgs = new Set<string>([]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const created = result as
+          | { id?: unknown; uid?: unknown }
+          | null
+          | undefined;
+        const id = sanitizeInstanceName(
+          String(
+            created?.id ?? created?.uid ??
+              await shortHash(JSON.stringify(requestKey)),
+          ),
+        );
+        const handle = await context.writeResource(
+          "zero_trust_users_create_user",
+          id,
+          result,
+        );
+        context.logger.info("Created zero_trust_users_create_user {id}", {
+          id,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_get_user: {
+      description: "Get a user",
+      arguments: z.object({
+        user_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/access/users/${args.user_id}`,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_users_get_user",
+          sanitizeInstanceName(String(args.user_id)),
+          result,
+        );
+        context.logger.info("Fetched zero_trust_users_get_user", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_update_user: {
+      description: "Update a user",
+      arguments: z.object({
+        user_id: z.string(),
+        email: z.unknown(),
+        name: z.unknown(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["user_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PUT",
+          `/accounts/${accountId}/access/users/${args.user_id}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_users_update_user",
+          sanitizeInstanceName(String(args.user_id)),
+          result,
+        );
+        context.logger.info("Updated zero_trust_users_update_user", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_delete_user: {
+      description: "Delete a user",
+      arguments: z.object({
+        user_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        await cfApi(
+          apiToken,
+          "DELETE",
+          `/accounts/${accountId}/access/users/${args.user_id}`,
+        );
+
+        context.logger.info("Deleted resource {id}", { id: args.user_id });
+        return { dataHandles: [] };
       },
     },
     get_active_sessions: {

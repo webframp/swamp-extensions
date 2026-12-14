@@ -117,6 +117,14 @@ swamp model create @webframp/cloudflare/magic-transit cf-magic-transit \
 | `update`                                                            | Update Connector                                |
 | `update_mconn_connectors_edit`                                      | Edit Connector                                  |
 | `delete`                                                            | Delete Connector                                |
+| `mconn_connector_interrupts_list`                                   | List Interrupts                                 |
+| `mconn_connector_interrupts_create`                                 | Create Interrupt                                |
+| `mconn_connector_telemetry_events_list`                             | List Events                                     |
+| `mconn_connector_telemetry_events_latest_get`                       | Get latest Events                               |
+| `mconn_connector_telemetry_events_get`                              | Get Event                                       |
+| `mconn_connector_telemetry_snapshots_list`                          | List Snapshots                                  |
+| `mconn_connector_telemetry_snapshots_latest_get`                    | Get latest Snapshots                            |
+| `mconn_connector_telemetry_snapshots_get`                           | Get Snapshot                                    |
 | `list_gre_tunnels`                                                  | List GRE tunnels                                |
 | `create_gre_tunnels`                                                | Create a GRE tunnel                             |
 | `update_multiple_gre_tunnels`                                       | Update multiple GRE tunnels                     |

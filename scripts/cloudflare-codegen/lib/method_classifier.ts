@@ -12,6 +12,7 @@
  */
 
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
+import { pathHasPrefix } from "./service_grouper.ts";
 import type { SchemaObject } from "./schema_fetcher.ts";
 import { schemaToZod, type TypeMapperOptions } from "./type_mapper.ts";
 import { ZOD_VERSION } from "../config.ts";
@@ -331,30 +332,71 @@ function sanitizeMethodName(name: string): string {
 
 /**
  * Classify all operations in a service group into methods.
- * De-duplicates by method name (first wins).
+ *
+ * Names are assigned in two passes, so no operation is silently dropped:
+ *
+ * 1. Every operation tries its {@link generateMethodName} name, first come
+ *    first served. Primary operations go before those under the service's
+ *    `variantPathPrefixes`, and otherwise keep spec order, so a published
+ *    method name never moves to a different operation.
+ * 2. Each operation that lost its name in pass 1 is named after its full
+ *    operationId, which the OpenAPI spec keeps unique, or, without one, after
+ *    its HTTP method and path.
+ *
+ * A name still taken after pass 2 throws: generating would otherwise drop an
+ * endpoint without a word.
  */
 export function classifyServiceMethods(
   group: ServiceGroup,
 ): ClassifiedMethod[] {
-  const methods: ClassifiedMethod[] = [];
-  const seen = new Set<string>();
+  const variantPrefixes = group.config.variantPathPrefixes ?? [];
+  const isVariant = (op: GroupedOperation) =>
+    variantPrefixes.some((prefix) => pathHasPrefix(op.path, prefix));
+  const ordered = [
+    ...group.operations.filter((op) => !isVariant(op)),
+    ...group.operations.filter(isVariant),
+  ];
 
-  for (const op of group.operations) {
+  const taken = new Map<string, GroupedOperation>();
+  const named: { op: GroupedOperation; type: MethodType; name?: string }[] = [];
+
+  // Pass 1: the generated name, first come first served.
+  for (const op of ordered) {
     const type = classifyOperation(op);
     const name = generateMethodName(op, type);
-
-    if (seen.has(name)) continue;
-    seen.add(name);
-
-    methods.push({
-      name,
-      type,
-      description: op.summary || op.description || `${type} operation`,
-      operation: op,
-    });
+    if (taken.has(name)) {
+      named.push({ op, type });
+    } else {
+      taken.set(name, op);
+      named.push({ op, type, name });
+    }
   }
 
-  return methods;
+  // Pass 2: operations whose name was taken get one from their identity.
+  for (const entry of named) {
+    if (entry.name !== undefined) continue;
+    const { op } = entry;
+    const name = op.operationId
+      ? sanitizeMethodName(op.operationId)
+      : sanitizeMethodName(`${op.httpMethod}_${op.path}`);
+    const holder = taken.get(name);
+    if (holder) {
+      throw new Error(
+        `${group.config.name}: cannot name ${op.httpMethod.toUpperCase()} ` +
+          `${op.path}; "${name}" already names ` +
+          `${holder.httpMethod.toUpperCase()} ${holder.path}`,
+      );
+    }
+    taken.set(name, op);
+    entry.name = name;
+  }
+
+  return named.map(({ op, type, name }) => ({
+    name: name!,
+    type,
+    description: op.summary || op.description || `${type} operation`,
+    operation: op,
+  }));
 }
 
 /**

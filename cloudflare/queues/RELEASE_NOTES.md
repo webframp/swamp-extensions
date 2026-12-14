@@ -1,7 +1,7 @@
-## 2026.11.26.1
+## 2026.12.14.1
 
-**Added:** `create_queues_peek_messages`, `create_queues_extend_messages`, and `create_queues_purge_messages`.
-
-**Removed:** `create_queues_preview_messages` and `create_queues_ack_preview_messages`, which the API replaced with the peek and extend methods.
-
-**Upgrade note:** Regenerated from the current Cloudflare OpenAPI spec (api-schemas df5b788). Apart from the fixes above, additive only.
+**Added:** `queues_purge_get` reads a queue's purge status
+(`GET /accounts/{account_id}/queues/{queue_id}/purge`). The generator used to
+drop any endpoint whose method name was already taken by another one, without a
+warning. It now names such an endpoint after its Cloudflare operationId, and
+fails instead of dropping one. Existing methods are unchanged.

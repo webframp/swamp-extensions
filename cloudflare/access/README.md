@@ -74,6 +74,7 @@ swamp model create @webframp/cloudflare/access cf-access \
 | `update_access_policies_convert_reusable`                            | Convert an Access application policy to a reusable policy |
 | `access_applications_revoke_service_tokens`                          | Revoke application tokens                                 |
 | `update_access_application_settings`                                 | Update Access application settings                        |
+| `access_applications_patch_update_access_application_settings`       | Update Access application settings                        |
 | `get_access_applications_test_access_policies`                       | Test Access policies                                      |
 | `list`                                                               | List authenticator device AAGUIDs                         |
 | `list_mtls_certificates`                                             | List mTLS certificates                                    |
@@ -109,6 +110,7 @@ swamp model create @webframp/cloudflare/access cf-access \
 | `list_scim_user_resources`                                           | List SCIM User resources                                  |
 | `get_scim_user_resource`                                             | Get a SCIM User resource                                  |
 | `delete_scim_user_resource`                                          | Delete a SCIM User resource                               |
+| `access_idp_federation_grants_list`                                  | List IdP federation grants                                |
 | `create`                                                             | Create an IdP federation grant                            |
 | `get`                                                                | Get an IdP federation grant                               |
 | `delete`                                                             | Delete an IdP federation grant                            |
@@ -116,6 +118,8 @@ swamp model create @webframp/cloudflare/access cf-access \
 | `update_the_access_key_configuration`                                | Update the Access key configuration                       |
 | `access_key_configuration_rotate_access_keys`                        | Rotate Access keys                                        |
 | `get_access_authentication_logs`                                     | Get Access authentication logs                            |
+| `access_jit_request_logs_list`                                       | List Access JIT request logs                              |
+| `access_jit_request_logs_get`                                        | Get an Access JIT request log                             |
 | `list_access_scim_update_logs`                                       | List Access SCIM update logs                              |
 | `get_your_zero_trust_organization`                                   | Get your Zero Trust organization                          |
 | `create_your_zero_trust_organization`                                | Create your Zero Trust organization                       |
@@ -164,6 +168,10 @@ swamp model create @webframp/cloudflare/access cf-access \
 | `update_user`                                                        | Update a user population user                             |
 | `delete_user`                                                        | Delete a user population user                             |
 | `get_users`                                                          | Get users                                                 |
+| `zero_trust_users_create_user`                                       | Create a user                                             |
+| `zero_trust_users_get_user`                                          | Get a user                                                |
+| `zero_trust_users_update_user`                                       | Update a user                                             |
+| `zero_trust_users_delete_user`                                       | Delete a user                                             |
 | `get_active_sessions`                                                | Get active sessions                                       |
 | `get_active_session`                                                 | Get single active session                                 |
 | `get_failed_logins`                                                  | Get failed logins                                         |

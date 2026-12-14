@@ -105,6 +105,14 @@ Deno.test("magic-transit model: has expected methods", () => {
   assertExists(model.methods.update);
   assertExists(model.methods.update_mconn_connectors_edit);
   assertExists(model.methods.delete);
+  assertExists(model.methods.mconn_connector_interrupts_list);
+  assertExists(model.methods.mconn_connector_interrupts_create);
+  assertExists(model.methods.mconn_connector_telemetry_events_list);
+  assertExists(model.methods.mconn_connector_telemetry_events_latest_get);
+  assertExists(model.methods.mconn_connector_telemetry_events_get);
+  assertExists(model.methods.mconn_connector_telemetry_snapshots_list);
+  assertExists(model.methods.mconn_connector_telemetry_snapshots_latest_get);
+  assertExists(model.methods.mconn_connector_telemetry_snapshots_get);
   assertExists(model.methods.list_gre_tunnels);
   assertExists(model.methods.create_gre_tunnels);
   assertExists(model.methods.update_multiple_gre_tunnels);
@@ -226,6 +234,16 @@ Deno.test("magic-transit model: has expected resources", () => {
   assertExists(model.resources["get"]);
   assertExists(model.resources["update"]);
   assertExists(model.resources["mconn_connectors_edit"]);
+  assertExists(model.resources["mconn_connector_interrupts_list"]);
+  assertExists(model.resources["mconn_connector_interrupts_create"]);
+  assertExists(model.resources["mconn_connector_telemetry_events_list"]);
+  assertExists(model.resources["mconn_connector_telemetry_events_latest_get"]);
+  assertExists(model.resources["mconn_connector_telemetry_events_get"]);
+  assertExists(model.resources["mconn_connector_telemetry_snapshots_list"]);
+  assertExists(
+    model.resources["mconn_connector_telemetry_snapshots_latest_get"],
+  );
+  assertExists(model.resources["mconn_connector_telemetry_snapshots_get"]);
   assertExists(model.resources["list_gre_tunnels"]);
   assertExists(model.resources["gre_tunnels"]);
   assertExists(model.resources["multiple_gre_tunnels"]);
@@ -689,6 +707,67 @@ Deno.test({
       assertExists(
         (model.resources as Record<string, unknown>)[resources[0].specName],
       );
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "magic-transit model: mconn_connector_interrupts_create creates and writes resource",
+  sanitizeResources: false,
+  fn: async () => {
+    const mockData = {
+      "reboot": { "purge": true },
+      "restart": { "purge": true },
+      "shutdown": { "purge": true },
+      "submitted_at": "test-value",
+      "triggered_at": "test-value",
+      "id": "new-123",
+    };
+    const { url, server } = startMockCfServer({
+      "/magic/connectors/test-id-123/interrupts": { result: mockData },
+    });
+    const uninstall = installFetchMock(url);
+
+    try {
+      const { context, getWrittenResources } = createModelTestContext({
+        globalArgs: { "apiToken": "test-token", "accountId": "acct-123" },
+        definition: {
+          id: "test-id",
+          name: "test-magic-transit",
+          version: 1,
+          tags: {},
+        },
+      });
+
+      const result = await (model.methods as Record<
+        string,
+        {
+          execute: (
+            args: Record<string, unknown>,
+            ctx: unknown,
+          ) => Promise<{ dataHandles: unknown[] }>;
+        }
+      >).mconn_connector_interrupts_create.execute({
+        "reboot": { "purge": true },
+        "restart": { "purge": true },
+        "shutdown": { "purge": true },
+        "submitted_at": "test-value",
+        "triggered_at": "test-value",
+        "connector_id": "test-id-123",
+      }, context);
+      assertEquals(result.dataHandles.length, 1);
+
+      const resources = getWrittenResources();
+      assertEquals(resources.length, 1);
+      // The spec written must be one the model declares, or swamp rejects it.
+      assertExists(
+        (model.resources as Record<string, unknown>)[resources[0].specName],
+      );
+      assertEquals(resources[0].name, "new-123");
     } finally {
       uninstall();
       await server.shutdown();

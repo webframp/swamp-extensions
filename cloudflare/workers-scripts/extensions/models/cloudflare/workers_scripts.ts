@@ -8,7 +8,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from "npm:zod@4.6.7";
-import { cfApi, cfApiPaginated, sanitizeInstanceName } from "./_lib/api.ts";
+import {
+  cfApi,
+  cfApiPaginated,
+  sanitizeInstanceName,
+  shortHash,
+} from "./_lib/api.ts";
 
 const EXTENSION_NAME = "@webframp/cloudflare/workers-scripts";
 
@@ -118,16 +123,26 @@ const CreateDeploymentSchema = z.object({
   annotations: z.object({
     "workers/message": z.string().max(1000).optional(),
     "workers/triggered_by": z.string().optional(),
-  }).optional(),
+  }).optional().describe("Metadata attached to the deployment."),
   author_email: z.string().optional(),
+  code_update_strategy: z.union([
+    z.unknown(),
+    z.union([z.literal(null)]).nullable(),
+  ]).optional().describe(
+    "Choose whether to apply Durable Object code updates immediately or defer them. When omitted, the ...",
+  ),
   created_on: z.string().optional(),
   id: z.string().optional(),
   source: z.string().optional(),
-  strategy: z.enum(["percentage"]).optional(),
+  strategy: z.enum(["percentage"]).optional().describe(
+    "Strategy for routing traffic across the listed versions. `percentage` splits traffic according to...",
+  ),
   versions: z.array(z.object({
     percentage: z.number().min(0.01).max(100).optional(),
     version_id: z.string().optional(),
-  })).optional(),
+  })).optional().describe(
+    "Worker versions included in this deployment. Each object must contain a `version_id` UUID and a `...",
+  ),
 }).passthrough();
 
 const GetCronTriggersSchema = z.object({
@@ -250,6 +265,36 @@ const GetScriptSecretSchema = z.union([
   }),
 ]);
 
+const WorkerScriptGetSettingsSchema = z.object({
+  annotations: z.object({
+    "workers/message": z.string().max(1000).optional(),
+    "workers/tag": z.string().max(100).optional(),
+    "workers/triggered_by": z.string().optional(),
+  }).optional().describe(
+    "Annotations for the Worker version. Annotations are not inherited across settings updates; omitti...",
+  ),
+  bindings: z.unknown().optional(),
+  cache_options: z.unknown().optional(),
+  compatibility_date: z.unknown().optional(),
+  compatibility_flags: z.unknown().optional(),
+  exports: z.unknown().optional().describe(
+    "Declarative exports for the Worker. Worker entrypoint entries (`type: worker`) carry cache config...",
+  ),
+  exports_reconciliation: z.unknown().optional().describe(
+    "Summary of the declarative exports reconciliation that ran on this upload. Populated only when th...",
+  ),
+  limits: z.unknown().optional(),
+  logpush: z.unknown().optional(),
+  migrations: z.union([z.unknown(), z.unknown()]).optional().describe(
+    "Migrations to apply for Durable Objects associated with this Worker.",
+  ),
+  observability: z.unknown().optional(),
+  placement: z.unknown().optional(),
+  tags: z.unknown().optional(),
+  tail_consumers: z.unknown().optional(),
+  usage_model: z.unknown().optional(),
+}).passthrough();
+
 const GetSubdomainSchema = z.object({
   enabled: z.boolean().optional().default(false).describe(
     "Whether the Worker is available on the workers.dev subdomain.",
@@ -318,7 +363,7 @@ const GetVersionDetailSchema = z.object({
   }).optional(),
   number: z.number().optional().describe("Sequential version number."),
   resources: z.object({
-    bindings: z.unknown().optional(),
+    bindings: z.array(z.unknown()).optional(),
     script: z.object({
       etag: z.string().optional(),
       handlers: z.array(z.string()).optional(),
@@ -330,15 +375,34 @@ const GetVersionDetailSchema = z.object({
     }).optional(),
     script_runtime: z.object({
       compatibility_date: z.string().optional(),
-      compatibility_flags: z.array(z.string()).optional(),
+      compatibility_flags: z.array(z.string()).optional().default([]),
       exports: z.unknown().optional(),
       limits: z.object({
         cpu_ms: z.number().int().optional(),
+        subrequests: z.number().int().optional(),
       }).optional(),
       migration_tag: z.string().optional(),
       usage_model: z.enum(["bundled", "unbound", "standard"]).optional(),
     }).optional(),
   }).optional(),
+}).passthrough();
+
+const WorkerScriptEnvironmentGetSettingsSchema = z.object({
+  logpush: z.unknown().optional(),
+  observability: z.unknown().optional(),
+  tags: z.unknown().optional(),
+  tail_consumers: z.array(z.unknown()).nullable().optional().describe(
+    "List of Workers that will consume logs from the attached Worker.",
+  ),
+}).passthrough();
+
+const WorkerScriptEnvironmentPatchSettingsSchema = z.object({
+  logpush: z.unknown().optional(),
+  observability: z.unknown().optional(),
+  tags: z.unknown().optional(),
+  tail_consumers: z.array(z.unknown()).nullable().optional().describe(
+    "List of Workers that will consume logs from the attached Worker.",
+  ),
 }).passthrough();
 
 // =============================================================================
@@ -348,7 +412,7 @@ const GetVersionDetailSchema = z.object({
 /** Cloudflare Workers Scripts — upload, deploy, bindings, routes, cron triggers */
 export const model = {
   type: "@webframp/cloudflare/workers-scripts",
-  version: "2026.11.03.1",
+  version: "2026.12.14.1",
   globalArguments: GlobalArgsSchema,
 
   upgrades: [
@@ -419,113 +483,125 @@ export const model = {
       description: "No schema changes — dependency/license maintenance bump",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.14.1",
+      description:
+        "Regenerated by codegen; stored attributes unchanged, no migration required",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
 
   resources: {
     "workers": {
-      description: "List Workers",
+      description: "List Worker Scripts",
       schema: ListWorkersSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
     "worker_script_search_workers": {
-      description: "Search Workers",
+      description: "Search Worker Scripts",
       schema: ListWorkerScriptSearchWorkersSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
     "assets_upload_session": {
-      description: "Create Assets Upload Session",
+      description: "Create Worker Assets Upload Session",
       schema: CreateAssetsUploadSessionSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "list_deployments": {
-      description: "List Deployments",
+      description: "List Worker Deployments",
       schema: ListDeploymentsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "deployment": {
-      description: "Create Deployment",
+      description: "Create Worker Deployment",
       schema: CreateDeploymentSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "cron_triggers": {
-      description: "Get Cron Triggers",
+      description: "Get Worker Script Schedules (Cron Triggers)",
       schema: GetCronTriggersSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "settings": {
-      description: "Get Script Settings",
+      description: "Get Worker Script Settings",
       schema: GetSettingsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "patch_settings": {
-      description: "Patch Script Settings",
+      description: "Patch Worker Script Settings",
       schema: PatchSettingsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "script_secrets": {
-      description: "List script secrets",
+      description: "List secrets bound to a Worker script",
       schema: ListScriptSecretsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
     "put_script_secret": {
-      description: "Add script secret",
+      description: "Add a secret to a Worker script",
       schema: PutScriptSecretSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "patch_script_secrets_bulk": {
-      description: "Patch multiple script secrets",
+      description: "Patch multiple Worker script secrets",
       schema: PatchScriptSecretsBulkSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "script_secret": {
-      description: "Get secret binding",
+      description: "Get a secret binding",
       schema: GetScriptSecretSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
+    "worker_script_get_settings": {
+      description: "Get Worker Script and Version Settings",
+      schema: WorkerScriptGetSettingsSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
     "subdomain": {
-      description: "Get Worker subdomain",
+      description: "Get Worker Script Subdomain",
       schema: GetSubdomainSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "worker_script_post_subdomain": {
-      description: "Post Worker subdomain",
+      description: "Update Worker Script Subdomain",
       schema: CreateWorkerScriptPostSubdomainSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "list_tails": {
-      description: "List Tails",
+      description: "List Worker Tails",
       schema: ListTailsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "worker_tail_logs_start_tail": {
-      description: "Start Tail",
+      description: "Start Worker Tail",
       schema: WorkerTailLogsStartTailSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "worker_script_fetch_usage_model": {
-      description: "Fetch Usage Model",
+      description: "Get Worker Script Usage Model",
       schema: GetWorkerScriptFetchUsageModelSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
     "usage_model": {
-      description: "Update Usage Model",
+      description: "Replace Worker Script Usage Model",
       schema: UpdateUsageModelSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
@@ -537,8 +613,20 @@ export const model = {
       garbageCollection: 20,
     },
     "version_detail": {
-      description: "Get Version Detail",
+      description: "Get Worker Script Version",
       schema: GetVersionDetailSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "worker_script_environment_get_settings": {
+      description: "Get Worker Environment Settings",
+      schema: WorkerScriptEnvironmentGetSettingsSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "worker_script_environment_patch_settings": {
+      description: "Patch Worker Environment Settings",
+      schema: WorkerScriptEnvironmentPatchSettingsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
@@ -546,7 +634,7 @@ export const model = {
 
   methods: {
     list_workers: {
-      description: "List Workers",
+      description: "List Worker Scripts",
       arguments: z.object({
         tags: z.string().optional().describe(
           "Filter scripts by tags. Format: comma-separated list of tag:allowed pairs where allowed is 'yes' or 'no'.",
@@ -602,7 +690,7 @@ export const model = {
       },
     },
     list_worker_script_search_workers: {
-      description: "Search Workers",
+      description: "Search Worker Scripts",
       arguments: z.object({
         name: z.string().optional(),
         id: z.string().optional(),
@@ -670,7 +758,7 @@ export const model = {
       arguments: z.object({
         script_name: z.string(),
         force: z.boolean().optional().describe(
-          "If set to true, delete will not be stopped by associated service binding, durable object, or other binding. Any of these associated bindings/durable objects will be deleted along with the script.",
+          "If true, delete the Worker even when other Workers still reference it. Service bindings in those Workers may be left broken. Durable Object namespaces implemented by the deleted Worker are deleted even if other Workers reference them.",
         ),
       }),
       execute: async (
@@ -708,7 +796,7 @@ export const model = {
       },
     },
     create_assets_upload_session: {
-      description: "Create Assets Upload Session",
+      description: "Create Worker Assets Upload Session",
       arguments: z.object({
         script_name: z.string(),
         manifest: z.record(z.string(), z.unknown()).describe(
@@ -758,9 +846,17 @@ export const model = {
       },
     },
     list_deployments: {
-      description: "List Deployments",
+      description: "List Worker Deployments",
       arguments: z.object({
         script_name: z.string(),
+        since: z.string().optional().describe(
+          "Start of the deployment creation time range, inclusive.",
+        ),
+        until: z.string().optional().describe(
+          "End of the deployment creation time range, inclusive.",
+        ),
+        page: z.number().optional().describe("Current page."),
+        per_page: z.number().optional().describe("Items per page."),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -777,15 +873,35 @@ export const model = {
         },
       ) => {
         const { apiToken, accountId } = context.globalArgs;
+        const queryNames: Record<string, string> = {
+          "since": "since",
+          "until": "until",
+          "page": "page",
+          "per_page": "per_page",
+        };
+        const queryParts: string[] = [];
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && k in queryNames) {
+            queryParts.push(
+              `${encodeURIComponent(queryNames[k])}=${
+                encodeURIComponent(String(v))
+              }`,
+            );
+          }
+        }
+        queryParts.sort();
+        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
+
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
           "GET",
-          `/accounts/${accountId}/workers/scripts/${args.script_name}/deployments`,
+          `/accounts/${accountId}/workers/scripts/${args.script_name}/deployments${qs}`,
         );
 
         const handle = await context.writeResource(
           "list_deployments",
-          sanitizeInstanceName(String(args.script_name)),
+          sanitizeInstanceName(`${String(args.script_name)}${querySuffix}`),
           result,
         );
         context.logger.info("Fetched list_deployments", {});
@@ -793,7 +909,7 @@ export const model = {
       },
     },
     create_deployment: {
-      description: "Create Deployment",
+      description: "Create Worker Deployment",
       arguments: z.object({
         script_name: z.string(),
         force: z.boolean().optional().describe(
@@ -802,15 +918,25 @@ export const model = {
         annotations: z.object({
           "workers/message": z.string().max(1000).optional(),
           "workers/triggered_by": z.string().optional(),
-        }).optional(),
+        }).optional().describe("Metadata attached to the deployment."),
         author_email: z.string().optional(),
+        code_update_strategy: z.union([
+          z.unknown(),
+          z.union([z.literal(null)]).nullable(),
+        ]).optional().describe(
+          "Choose whether to apply Durable Object code updates immediately or defer them...",
+        ),
         created_on: z.string(),
         source: z.string(),
-        strategy: z.enum(["percentage"]),
+        strategy: z.enum(["percentage"]).describe(
+          "Strategy for routing traffic across the listed versions. `percentage` splits ...",
+        ),
         versions: z.array(z.object({
           percentage: z.number().min(0.01).max(100),
           version_id: z.string(),
-        })),
+        })).describe(
+          "Worker versions included in this deployment. Each object must contain a `vers...",
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -859,10 +985,12 @@ export const model = {
       },
     },
     get_deployment: {
-      description: "Get Deployment",
+      description: "Get Worker Deployment",
       arguments: z.object({
         script_name: z.string(),
-        deployment_id: z.string(),
+        deployment_id: z.string().describe(
+          "Identifier of the Worker Deployment.",
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -895,10 +1023,12 @@ export const model = {
       },
     },
     delete_deployment: {
-      description: "Delete Deployment",
+      description: "Delete Worker Deployment",
       arguments: z.object({
         script_name: z.string(),
-        deployment_id: z.string(),
+        deployment_id: z.string().describe(
+          "Identifier of the Worker Deployment.",
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -929,7 +1059,7 @@ export const model = {
       },
     },
     get_cron_triggers: {
-      description: "Get Cron Triggers",
+      description: "Get Worker Script Schedules (Cron Triggers)",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -964,7 +1094,7 @@ export const model = {
       },
     },
     update_cron_triggers: {
-      description: "Update Cron Triggers",
+      description: "Update Worker Script Schedules (Cron Triggers)",
       arguments: z.object({
         script_name: z.string(),
         items: z.array(z.unknown()),
@@ -1004,7 +1134,7 @@ export const model = {
       },
     },
     get_settings: {
-      description: "Get Script Settings",
+      description: "Get Worker Script Settings",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1039,7 +1169,7 @@ export const model = {
       },
     },
     patch_settings: {
-      description: "Patch Script Settings",
+      description: "Patch Worker Script Settings",
       arguments: z.object({
         script_name: z.string(),
         logpush: z.unknown().optional(),
@@ -1088,7 +1218,7 @@ export const model = {
       },
     },
     list_script_secrets: {
-      description: "List script secrets",
+      description: "List secrets bound to a Worker script",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1144,7 +1274,7 @@ export const model = {
       },
     },
     put_script_secret: {
-      description: "Add script secret",
+      description: "Add a secret to a Worker script",
       arguments: z.object({
         script_name: z.string(),
         body: z.union([
@@ -1216,7 +1346,7 @@ export const model = {
       },
     },
     patch_script_secrets_bulk: {
-      description: "Patch multiple script secrets",
+      description: "Patch multiple Worker script secrets",
       arguments: z.object({
         script_name: z.string(),
         secrets: z.record(z.string(), z.object({}).nullable()).optional()
@@ -1266,7 +1396,7 @@ export const model = {
       },
     },
     get_script_secret: {
-      description: "Get secret binding",
+      description: "Get a secret binding",
       arguments: z.object({
         script_name: z.string(),
         secret_name: z.string(),
@@ -1287,15 +1417,32 @@ export const model = {
         },
       ) => {
         const { apiToken, accountId } = context.globalArgs;
+        const queryNames: Record<string, string> = {
+          "url_encoded": "url_encoded",
+        };
+        const queryParts: string[] = [];
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && k in queryNames) {
+            queryParts.push(
+              `${encodeURIComponent(queryNames[k])}=${
+                encodeURIComponent(String(v))
+              }`,
+            );
+          }
+        }
+        queryParts.sort();
+        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
+
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
           "GET",
-          `/accounts/${accountId}/workers/scripts/${args.script_name}/secrets/${args.secret_name}`,
+          `/accounts/${accountId}/workers/scripts/${args.script_name}/secrets/${args.secret_name}${qs}`,
         );
 
         const handle = await context.writeResource(
           "script_secret",
-          sanitizeInstanceName(String(args.secret_name)),
+          sanitizeInstanceName(`${String(args.secret_name)}${querySuffix}`),
           result,
         );
         context.logger.info("Fetched script_secret", {});
@@ -1303,7 +1450,7 @@ export const model = {
       },
     },
     delete_script_secret: {
-      description: "Delete script secret",
+      description: "Delete Worker script secret",
       arguments: z.object({
         script_name: z.string(),
         secret_name: z.string(),
@@ -1343,8 +1490,43 @@ export const model = {
         return { dataHandles: [] };
       },
     },
+    worker_script_get_settings: {
+      description: "Get Worker Script and Version Settings",
+      arguments: z.object({
+        script_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/workers/scripts/${args.script_name}/settings`,
+        );
+
+        const handle = await context.writeResource(
+          "worker_script_get_settings",
+          sanitizeInstanceName(String(args.script_name)),
+          result,
+        );
+        context.logger.info("Fetched worker_script_get_settings", {});
+        return { dataHandles: [handle] };
+      },
+    },
     get_subdomain: {
-      description: "Get Worker subdomain",
+      description: "Get Worker Script Subdomain",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1379,7 +1561,7 @@ export const model = {
       },
     },
     create_worker_script_post_subdomain: {
-      description: "Post Worker subdomain",
+      description: "Update Worker Script Subdomain",
       arguments: z.object({
         script_name: z.string(),
         enabled: z.boolean().describe(
@@ -1434,7 +1616,7 @@ export const model = {
       },
     },
     delete_subdomain: {
-      description: "Delete Worker subdomain",
+      description: "Delete Worker Script Subdomain",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1465,7 +1647,7 @@ export const model = {
       },
     },
     list_tails: {
-      description: "List Tails",
+      description: "List Worker Tails",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1500,7 +1682,7 @@ export const model = {
       },
     },
     worker_tail_logs_start_tail: {
-      description: "Start Tail",
+      description: "Start Worker Tail",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1536,7 +1718,7 @@ export const model = {
       },
     },
     delete_tail: {
-      description: "Delete Tail",
+      description: "Delete Worker Tail",
       arguments: z.object({
         script_name: z.string(),
         id: z.string(),
@@ -1568,7 +1750,7 @@ export const model = {
       },
     },
     get_worker_script_fetch_usage_model: {
-      description: "Fetch Usage Model",
+      description: "Get Worker Script Usage Model",
       arguments: z.object({
         script_name: z.string(),
       }),
@@ -1603,7 +1785,7 @@ export const model = {
       },
     },
     update_usage_model: {
-      description: "Update Usage Model",
+      description: "Replace Worker Script Usage Model",
       arguments: z.object({
         script_name: z.string(),
         usage_model: z.unknown().optional(),
@@ -1672,15 +1854,34 @@ export const model = {
         },
       ) => {
         const { apiToken, accountId } = context.globalArgs;
+        const queryNames: Record<string, string> = {
+          "deployable": "deployable",
+          "page": "page",
+          "per_page": "per_page",
+        };
+        const queryParts: string[] = [];
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && k in queryNames) {
+            queryParts.push(
+              `${encodeURIComponent(queryNames[k])}=${
+                encodeURIComponent(String(v))
+              }`,
+            );
+          }
+        }
+        queryParts.sort();
+        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
+
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
           "GET",
-          `/accounts/${accountId}/workers/scripts/${args.script_name}/versions`,
+          `/accounts/${accountId}/workers/scripts/${args.script_name}/versions${qs}`,
         );
 
         const handle = await context.writeResource(
           "list_versions",
-          sanitizeInstanceName(String(args.script_name)),
+          sanitizeInstanceName(`${String(args.script_name)}${querySuffix}`),
           result,
         );
         context.logger.info("Fetched list_versions", {});
@@ -1688,7 +1889,7 @@ export const model = {
       },
     },
     get_version_detail: {
-      description: "Get Version Detail",
+      description: "Get Worker Script Version",
       arguments: z.object({
         script_name: z.string(),
         version_id: z.string(),
@@ -1720,6 +1921,98 @@ export const model = {
           result,
         );
         context.logger.info("Fetched version_detail", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    worker_script_environment_get_settings: {
+      description: "Get Worker Environment Settings",
+      arguments: z.object({
+        service_name: z.string(),
+        environment_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/workers/services/${args.service_name}/environments/${args.environment_name}/settings`,
+        );
+
+        const handle = await context.writeResource(
+          "worker_script_environment_get_settings",
+          sanitizeInstanceName(String(args.environment_name)),
+          result,
+        );
+        context.logger.info(
+          "Fetched worker_script_environment_get_settings",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    worker_script_environment_patch_settings: {
+      description: "Patch Worker Environment Settings",
+      arguments: z.object({
+        service_name: z.string(),
+        environment_name: z.string(),
+        errors: z.unknown(),
+        messages: z.unknown(),
+        success: z.union([z.literal(true)]).describe(
+          "Whether the API call was successful.",
+        ),
+        result: z.unknown(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["service_name", "environment_name"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PATCH",
+          `/accounts/${accountId}/workers/services/${args.service_name}/environments/${args.environment_name}/settings`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "worker_script_environment_patch_settings",
+          sanitizeInstanceName(String(args.environment_name)),
+          result,
+        );
+        context.logger.info(
+          "Updated worker_script_environment_patch_settings",
+          {},
+        );
         return { dataHandles: [handle] };
       },
     },

@@ -61,6 +61,9 @@ Deno.test("access model: has expected methods", () => {
   assertExists(model.methods.update_access_policies_convert_reusable);
   assertExists(model.methods.access_applications_revoke_service_tokens);
   assertExists(model.methods.update_access_application_settings);
+  assertExists(
+    model.methods.access_applications_patch_update_access_application_settings,
+  );
   assertExists(model.methods.get_access_applications_test_access_policies);
   assertExists(model.methods.list);
   assertExists(model.methods.list_mtls_certificates);
@@ -102,6 +105,7 @@ Deno.test("access model: has expected methods", () => {
   assertExists(model.methods.list_scim_user_resources);
   assertExists(model.methods.get_scim_user_resource);
   assertExists(model.methods.delete_scim_user_resource);
+  assertExists(model.methods.access_idp_federation_grants_list);
   assertExists(model.methods.create);
   assertExists(model.methods.get);
   assertExists(model.methods.delete);
@@ -109,6 +113,8 @@ Deno.test("access model: has expected methods", () => {
   assertExists(model.methods.update_the_access_key_configuration);
   assertExists(model.methods.access_key_configuration_rotate_access_keys);
   assertExists(model.methods.get_access_authentication_logs);
+  assertExists(model.methods.access_jit_request_logs_list);
+  assertExists(model.methods.access_jit_request_logs_get);
   assertExists(model.methods.list_access_scim_update_logs);
   assertExists(model.methods.get_your_zero_trust_organization);
   assertExists(model.methods.create_your_zero_trust_organization);
@@ -164,6 +170,10 @@ Deno.test("access model: has expected methods", () => {
   assertExists(model.methods.update_user);
   assertExists(model.methods.delete_user);
   assertExists(model.methods.get_users);
+  assertExists(model.methods.zero_trust_users_create_user);
+  assertExists(model.methods.zero_trust_users_get_user);
+  assertExists(model.methods.zero_trust_users_update_user);
+  assertExists(model.methods.zero_trust_users_delete_user);
   assertExists(model.methods.get_active_sessions);
   assertExists(model.methods.get_active_session);
   assertExists(model.methods.get_failed_logins);
@@ -219,11 +229,14 @@ Deno.test("access model: has expected resources", () => {
   assertExists(model.resources["scim_group_resource"]);
   assertExists(model.resources["scim_user_resources"]);
   assertExists(model.resources["scim_user_resource"]);
+  assertExists(model.resources["access_idp_federation_grants_list"]);
   assertExists(model.resources["create"]);
   assertExists(model.resources["get"]);
   assertExists(model.resources["the_access_key_configuration"]);
   assertExists(model.resources["access_key_configuration_rotate_access_keys"]);
   assertExists(model.resources["get_access_authentication_logs"]);
+  assertExists(model.resources["access_jit_request_logs_list"]);
+  assertExists(model.resources["access_jit_request_logs_get"]);
   assertExists(model.resources["access_scim_update_logs"]);
   assertExists(model.resources["your_zero_trust_organization"]);
   assertExists(model.resources["patch_your_zero_trust_organization"]);
@@ -260,6 +273,9 @@ Deno.test("access model: has expected resources", () => {
   assertExists(model.resources["user"]);
   assertExists(model.resources["access_user_populations_replace_user"]);
   assertExists(model.resources["get_users"]);
+  assertExists(model.resources["zero_trust_users_create_user"]);
+  assertExists(model.resources["zero_trust_users_get_user"]);
+  assertExists(model.resources["zero_trust_users_update_user"]);
   assertExists(model.resources["get_active_sessions"]);
   assertExists(model.resources["active_session"]);
   assertExists(model.resources["get_failed_logins"]);

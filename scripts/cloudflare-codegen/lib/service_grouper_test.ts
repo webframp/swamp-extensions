@@ -5,6 +5,7 @@
 import { assertEquals } from "@std/assert";
 import {
   groupOperations,
+  pathHasPrefix,
   withTemplatePlaceholders,
 } from "./service_grouper.ts";
 import type { OpenAPISpec } from "./schema_fetcher.ts";
@@ -152,6 +153,76 @@ Deno.test("service_grouper: excludes paths matching excludePaths", () => {
   assertEquals(groups.length, 1);
   assertEquals(groups[0].operations.length, 1);
   assertEquals(groups[0].operations[0].operationId, "list-scripts");
+});
+
+Deno.test("pathHasPrefix: matches whole path segments only", () => {
+  const prefix = "/accounts/{account_id}/registrar";
+  assertEquals(pathHasPrefix("/accounts/{account_id}/registrar", prefix), true);
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar/registrations", prefix),
+    true,
+  );
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar-sandbox/x", prefix),
+    false,
+  );
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar/x", `${prefix}/`),
+    true,
+  );
+});
+
+function getOp(operationId: string) {
+  return {
+    get: {
+      operationId,
+      summary: operationId,
+      tags: ["Registrar"],
+      responses: {
+        "200": {
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+      },
+    },
+  };
+}
+
+Deno.test("service_grouper: a prefix does not claim a sibling segment", () => {
+  const service: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    scope: "account",
+    labels: ["registrar"],
+  };
+  const spec = makeMinimalSpec({
+    "/accounts/{account_id}/registrar-sandbox/extensions": getOp("sandbox"),
+    "/accounts/{account_id}/registrar/extensions": getOp("live"),
+  });
+
+  const groups = groupOperations(spec, [service]);
+  assertEquals(groups[0].operations.map((o) => o.operationId), ["live"]);
+});
+
+Deno.test("service_grouper: variantPathPrefixes join the service", () => {
+  const service: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    scope: "account",
+    labels: ["registrar"],
+  };
+  const spec = makeMinimalSpec({
+    "/accounts/{account_id}/registrar-sandbox/extensions": getOp("sandbox"),
+    "/accounts/{account_id}/registrar/extensions": getOp("live"),
+  });
+
+  const groups = groupOperations(spec, [service]);
+  assertEquals(groups[0].operations.map((o) => o.operationId), [
+    "sandbox",
+    "live",
+  ]);
 });
 
 Deno.test("service_grouper: skips deprecated operations", () => {

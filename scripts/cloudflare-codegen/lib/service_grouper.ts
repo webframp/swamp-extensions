@@ -137,6 +137,18 @@ export function groupOperations(
   return Array.from(groups.values()).filter((g) => g.operations.length > 0);
 }
 
+/**
+ * True when `path` is `prefix` or lies under it, matching whole path segments
+ * only. A plain string prefix would let `/accounts/{account_id}/registrar`
+ * claim `/accounts/{account_id}/registrar-sandbox/...` as well.
+ *
+ * Exported for direct unit testing.
+ */
+export function pathHasPrefix(path: string, prefix: string): boolean {
+  const base = prefix.replace(/\/+$/, "");
+  return path === base || path.startsWith(`${base}/`);
+}
+
 /** Determine which service a path belongs to */
 function findService(
   path: string,
@@ -145,12 +157,16 @@ function findService(
 ): ServiceConfig | null {
   for (const service of services) {
     // Check exclusions first
-    if (service.excludePaths?.some((ex) => path.startsWith(ex))) {
+    if (service.excludePaths?.some((ex) => pathHasPrefix(path, ex))) {
       continue;
     }
 
     // Check path prefix match
-    if (service.pathPrefixes.some((prefix) => path.startsWith(prefix))) {
+    const prefixes = [
+      ...service.pathPrefixes,
+      ...(service.variantPathPrefixes ?? []),
+    ];
+    if (prefixes.some((prefix) => pathHasPrefix(path, prefix))) {
       return service;
     }
 

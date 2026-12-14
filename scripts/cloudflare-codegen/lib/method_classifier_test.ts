@@ -2,7 +2,7 @@
  * Tests for the method classifier module.
  */
 
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import {
   bodyReferencesArgs,
   classifyOperation,
@@ -122,7 +122,39 @@ Deno.test("method_classifier: falls back to path segments", () => {
 // classifyServiceMethods
 // ---------------------------------------------------------------------------
 
-Deno.test("method_classifier: deduplicates methods by name", () => {
+Deno.test("method_classifier: a taken name falls back to the operationId", () => {
+  const config: ServiceConfig = {
+    name: "r2",
+    description: "R2",
+    pathPrefixes: ["/accounts/{account_id}/r2"],
+    scope: "account",
+    labels: ["r2"],
+  };
+
+  // Both operationIds reduce to `list`; the second used to be dropped.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({ operationId: "r2-buckets-list", isCollection: true }),
+      makeOp({
+        operationId: "r2-domains-list",
+        path: "/accounts/{account_id}/r2/domains",
+        isCollection: true,
+      }),
+      makeOp({ operationId: "r2-get-bucket", isCollection: false }),
+    ],
+  };
+
+  const methods = classifyServiceMethods(group);
+  assertEquals(methods.map((m) => m.name), [
+    "list",
+    "r2_domains_list",
+    "get_bucket",
+  ]);
+  assertEquals(methods[1].operation.path, "/accounts/{account_id}/r2/domains");
+});
+
+Deno.test("method_classifier: a taken name without an operationId falls back to the endpoint", () => {
   const config: ServiceConfig = {
     name: "r2",
     description: "R2",
@@ -134,16 +166,94 @@ Deno.test("method_classifier: deduplicates methods by name", () => {
   const group: ServiceGroup = {
     config,
     operations: [
-      makeOp({ operationId: "r2-list-buckets", isCollection: true }),
-      makeOp({ operationId: "r2-list-buckets", isCollection: true }), // duplicate
-      makeOp({ operationId: "r2-get-bucket", isCollection: false }),
+      makeOp({ operationId: "", path: "/accounts/{account_id}/r2/buckets" }),
+      makeOp({
+        operationId: "",
+        path: "/accounts/{account_id}/x/r2/buckets",
+      }),
+    ],
+  };
+
+  assertEquals(classifyServiceMethods(group).map((m) => m.name), [
+    "get_r2_buckets",
+    "get_accounts_account_id_x_r2_buckets",
+  ]);
+});
+
+Deno.test("method_classifier: a name still taken after the fallback fails generation", () => {
+  const config: ServiceConfig = {
+    name: "r2",
+    description: "R2",
+    pathPrefixes: ["/accounts/{account_id}/r2"],
+    scope: "account",
+    labels: ["r2"],
+  };
+
+  // A spec that repeats an operationId leaves the second operation no name
+  // to fall back to.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/r2/buckets/{bucket_name}",
+        operationId: "r2-buckets-purge",
+      }),
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/r2/domains/{domain}",
+        operationId: "r2-buckets-purge",
+      }),
+    ],
+  };
+
+  const error = assertThrows(() => classifyServiceMethods(group), Error);
+  assertStringIncludes(
+    error.message,
+    "r2: cannot name POST /accounts/{account_id}/r2/domains/{domain}",
+  );
+});
+
+Deno.test("method_classifier: variant operations name their methods after primary ones", () => {
+  const config: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    scope: "account",
+    labels: ["registrar"],
+  };
+
+  // Spec order puts the sandbox copy first, as Cloudflare's spec does.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/registrar-sandbox/registrations",
+        operationId: "sandbox-registrar-domain-registration-create",
+        requestBody: { type: "object", properties: { domain_name: {} } },
+      }),
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/registrar/registrations",
+        operationId: "registrar-domain-registration-create",
+        requestBody: { type: "object", properties: { domain_name: {} } },
+      }),
     ],
   };
 
   const methods = classifyServiceMethods(group);
-  assertEquals(methods.length, 2);
-  assertEquals(methods[0].name, "list_buckets");
-  assertEquals(methods[1].name, "get_bucket");
+  assertEquals(
+    methods.map((m) => [m.name, m.operation.path]),
+    [
+      ["create", "/accounts/{account_id}/registrar/registrations"],
+      [
+        "sandbox_registrar_domain_registration_create",
+        "/accounts/{account_id}/registrar-sandbox/registrations",
+      ],
+    ],
+  );
 });
 
 Deno.test("method_classifier: classifies all method types correctly", () => {
