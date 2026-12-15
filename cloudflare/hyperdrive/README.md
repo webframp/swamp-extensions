@@ -59,12 +59,16 @@ keeps only a vault reference. Because the model declares such fields, swamp
 refuses to run any of its methods, reads included, until a vault exists
 (`swamp vault create local_encryption cloudflare`).
 
-| Method                                 | Secret inputs                      | Stored in a vault | Removed before storing |
-| -------------------------------------- | ---------------------------------- | ----------------- | ---------------------- |
-| `create_hyperdrive`                    | `access_client_secret`, `password` | —                 | —                      |
-| `update_hyperdrive`                    | `access_client_secret`, `password` | —                 | —                      |
-| `patch_hyperdrive`                     | `access_client_secret`, `password` | —                 | —                      |
-| `create_hyperdrive_database_signature` | —                                  | `signature`       | —                      |
+`create_hyperdrive` also sends keys its arguments do not declare, as given.
+Swamp cannot redact such a key, so it is recorded in run history in plain text:
+never put a secret in one.
+
+| Method                                 | Secret inputs                                      | Stored in a vault | Removed before storing |
+| -------------------------------------- | -------------------------------------------------- | ----------------- | ---------------------- |
+| `create_hyperdrive`                    | `body.origin` (`access_client_secret`, `password`) | —                 | —                      |
+| `update_hyperdrive`                    | `origin` (`access_client_secret`, `password`)      | —                 | —                      |
+| `patch_hyperdrive`                     | `origin` (`access_client_secret`, `password`)      | —                 | —                      |
+| `create_hyperdrive_database_signature` | —                                                  | `signature`       | —                      |
 
 ## Development
 

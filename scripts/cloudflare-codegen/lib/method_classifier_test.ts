@@ -2,8 +2,9 @@
  * Tests for the method classifier module.
  */
 
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import {
+  argumentsKeepUndeclaredKeys,
   bodyReferencesArgs,
   classifyOperation,
   classifyServiceMethods,
@@ -11,8 +12,9 @@ import {
   generateModelSource,
   planSecrets,
 } from "./method_classifier.ts";
+import { unionStripsVariants } from "./type_mapper.ts";
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
-import { groupOperations } from "./service_grouper.ts";
+import { groupOperations, sendsWholeBody } from "./service_grouper.ts";
 import { generateApiLib } from "./extension_generator.ts";
 import type { OpenAPISpec } from "./schema_fetcher.ts";
 import type { ServiceConfig } from "../config.ts";
@@ -122,7 +124,39 @@ Deno.test("method_classifier: falls back to path segments", () => {
 // classifyServiceMethods
 // ---------------------------------------------------------------------------
 
-Deno.test("method_classifier: deduplicates methods by name", () => {
+Deno.test("method_classifier: a taken name falls back to the operationId", () => {
+  const config: ServiceConfig = {
+    name: "r2",
+    description: "R2",
+    pathPrefixes: ["/accounts/{account_id}/r2"],
+    scope: "account",
+    labels: ["r2"],
+  };
+
+  // Both operationIds reduce to `list`; the second used to be dropped.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({ operationId: "r2-buckets-list", isCollection: true }),
+      makeOp({
+        operationId: "r2-domains-list",
+        path: "/accounts/{account_id}/r2/domains",
+        isCollection: true,
+      }),
+      makeOp({ operationId: "r2-get-bucket", isCollection: false }),
+    ],
+  };
+
+  const methods = classifyServiceMethods(group);
+  assertEquals(methods.map((m) => m.name), [
+    "list",
+    "r2_domains_list",
+    "get_bucket",
+  ]);
+  assertEquals(methods[1].operation.path, "/accounts/{account_id}/r2/domains");
+});
+
+Deno.test("method_classifier: a taken name without an operationId falls back to the endpoint", () => {
   const config: ServiceConfig = {
     name: "r2",
     description: "R2",
@@ -134,16 +168,133 @@ Deno.test("method_classifier: deduplicates methods by name", () => {
   const group: ServiceGroup = {
     config,
     operations: [
-      makeOp({ operationId: "r2-list-buckets", isCollection: true }),
-      makeOp({ operationId: "r2-list-buckets", isCollection: true }), // duplicate
-      makeOp({ operationId: "r2-get-bucket", isCollection: false }),
+      makeOp({ operationId: "", path: "/accounts/{account_id}/r2/buckets" }),
+      makeOp({
+        operationId: "",
+        path: "/accounts/{account_id}/x/r2/buckets",
+      }),
+    ],
+  };
+
+  assertEquals(classifyServiceMethods(group).map((m) => m.name), [
+    "get_r2_buckets",
+    "get_accounts_account_id_x_r2_buckets",
+  ]);
+});
+
+Deno.test("method_classifier: a name still taken after the fallback fails generation", () => {
+  const config: ServiceConfig = {
+    name: "r2",
+    description: "R2",
+    pathPrefixes: ["/accounts/{account_id}/r2"],
+    scope: "account",
+    labels: ["r2"],
+  };
+
+  // A spec that repeats an operationId leaves the second operation no name
+  // to fall back to.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/r2/buckets/{bucket_name}",
+        operationId: "r2-buckets-purge",
+      }),
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/r2/domains/{domain}",
+        operationId: "r2-buckets-purge",
+      }),
+    ],
+  };
+
+  const error = assertThrows(() => classifyServiceMethods(group), Error);
+  assertStringIncludes(
+    error.message,
+    "r2: cannot name POST /accounts/{account_id}/r2/domains/{domain}",
+  );
+});
+
+Deno.test("method_classifier: variant operations name their methods after primary ones", () => {
+  const config: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    scope: "account",
+    labels: ["registrar"],
+  };
+
+  // Spec order puts the sandbox copy first, as Cloudflare's spec does.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/registrar-sandbox/registrations",
+        operationId: "sandbox-registrar-domain-registration-create",
+        requestBody: { type: "object", properties: { domain_name: {} } },
+      }),
+      makeOp({
+        httpMethod: "post",
+        path: "/accounts/{account_id}/registrar/registrations",
+        operationId: "registrar-domain-registration-create",
+        requestBody: { type: "object", properties: { domain_name: {} } },
+      }),
     ],
   };
 
   const methods = classifyServiceMethods(group);
-  assertEquals(methods.length, 2);
-  assertEquals(methods[0].name, "list_buckets");
-  assertEquals(methods[1].name, "get_bucket");
+  assertEquals(
+    methods.map((m) => [m.name, m.operation.path]),
+    [
+      ["create", "/accounts/{account_id}/registrar/registrations"],
+      [
+        "sandbox_registrar_domain_registration_create",
+        "/accounts/{account_id}/registrar-sandbox/registrations",
+      ],
+    ],
+  );
+});
+
+Deno.test("method_classifier: a variant method's description carries the variant label", () => {
+  const config: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    variantLabel: "sandbox",
+    scope: "account",
+    labels: ["registrar"],
+  };
+
+  // The variant operation has no primary twin, so it keeps its pass-1 name;
+  // only the description tells a reader it is the sandbox.
+  const group: ServiceGroup = {
+    config,
+    operations: [
+      makeOp({
+        path: "/accounts/{account_id}/registrar-sandbox/extensions",
+        operationId: "sandbox-registrar-extension-list",
+        summary: "List Extensions",
+        isCollection: true,
+      }),
+      makeOp({
+        path: "/accounts/{account_id}/registrar/domain-search",
+        operationId: "registrar-domain-search",
+        summary: "Search Domains",
+      }),
+    ],
+  };
+
+  assertEquals(
+    classifyServiceMethods(group).map((m) => [m.name, m.description]),
+    [
+      ["get_registrar_domain_search", "Search Domains"],
+      ["list", "List Extensions (sandbox)"],
+    ],
+  );
 });
 
 Deno.test("method_classifier: classifies all method types correctly", () => {
@@ -504,6 +655,77 @@ Deno.test("generateModelSource: several scoping path parameters are hashed toget
   );
 });
 
+Deno.test("generateModelSource: a nested secret never reaches the request hash", async () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/transfer-check",
+    operationId: "api-shield-transfer-check",
+    summary: "Check transfer",
+    requestBody: {
+      type: "object",
+      properties: {
+        domains: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              domain_name: { type: "string" },
+              auth_code: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    responseSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+    inputSecrets: ["auth_code"],
+    // deno-lint-ignore no-explicit-any
+  } as any);
+  const group = makeGroup(op);
+  const source = generateModelSource(group, classifyServiceMethods(group), "1");
+  const dir = await Deno.makeTempDir();
+  const originalFetch = globalThis.fetch;
+  try {
+    await Deno.mkdir(`${dir}/_lib`);
+    await Deno.writeTextFile(`${dir}/_lib/api.ts`, generateApiLib());
+    await Deno.writeTextFile(`${dir}/model.ts`, source);
+    const { model } = await import(`file://${dir}/model.ts`);
+    globalThis.fetch = (() =>
+      Promise.resolve(Response.json({
+        success: true,
+        errors: [],
+        messages: [],
+        result: { ok: true },
+      }))) as typeof fetch;
+
+    const names: string[] = [];
+    const context = {
+      globalArgs: { apiToken: "t", zoneId: "z" },
+      writeResource: (_spec: string, instance: string) => {
+        names.push(instance);
+        return Promise.resolve({ name: instance });
+      },
+      logger: { info: () => {} },
+    };
+    const method = model.methods[classifyServiceMethods(group)[0].name];
+    for (const code of ["first-code", "second-code"]) {
+      await method.execute(
+        { domains: [{ domain_name: "example.com", auth_code: code }] },
+        context,
+      );
+    }
+    await method.execute(
+      { domains: [{ domain_name: "example.org", auth_code: "first-code" }] },
+      context,
+    );
+    // The code does not change the name; the domain still does.
+    assertEquals(names[0], names[1]);
+    assertEquals(names[0] === names[2], false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("generateModelSource: the request hash leaves secret arguments out", () => {
   const op = makeOp({
     httpMethod: "post",
@@ -524,6 +746,67 @@ Deno.test("generateModelSource: the request hash leaves secret arguments out", (
     src.includes('const secretArgs = new Set<string>(["password"]);'),
     true,
   );
+  // Only top-level secrets: the plain filter, as before nested secrets were
+  // handled, so instance names do not change.
+  assertEquals(src.includes("omitSecrets"), false);
+});
+
+Deno.test("generateModelSource: a secret named both at the top and nested is stripped at every depth", () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/tunnels",
+    operationId: "api-shield-set-psks",
+    summary: "Set PSKs",
+    requestBody: {
+      type: "object",
+      properties: {
+        psk: { type: "string" },
+        tunnels: {
+          type: "array",
+          items: { type: "object", properties: { psk: { type: "string" } } },
+        },
+      },
+    },
+    responseSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+    inputSecrets: ["psk"],
+    // deno-lint-ignore no-explicit-any
+  } as any);
+  const group = makeGroup(op);
+  const src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(src.includes("const omitSecrets"), true);
+});
+
+Deno.test("unionStripsVariants: an earlier variant that accepts a later one's input", () => {
+  const small = {
+    type: "object",
+    properties: { amount: { type: "integer" } },
+    required: ["amount"],
+  };
+  const large = {
+    type: "object",
+    properties: { amount: { type: "integer" }, card: { type: "string" } },
+    required: ["amount", "card"],
+  };
+  assertEquals(unionStripsVariants([small, large]), true);
+  // Most specific first: the larger variant never accepts the smaller input.
+  assertEquals(unionStripsVariants([large, small]), false);
+});
+
+Deno.test("unionStripsVariants: a discriminator field keeps variants apart", () => {
+  const init = {
+    type: "object",
+    properties: { action: { type: "string", enum: ["init"] } },
+    required: ["action"],
+  };
+  const ingest = {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["ingest"] },
+      filename: { type: "string" },
+    },
+    required: ["action", "filename"],
+  };
+  assertEquals(unionStripsVariants([init, ingest]), false);
 });
 
 Deno.test("generateModelSource: list output item schema gets .passthrough()", () => {
@@ -929,4 +1212,158 @@ Deno.test("generateModelSource: apiToken describe leads with the vault and calls
   );
   assertEquals(source.includes("not redacted and is not recommended"), true);
   assertEquals(source.includes("overrides the CLOUDFLARE_API_TOKEN"), false);
+});
+
+Deno.test("sendsWholeBody: unions and field-less objects are sent whole", () => {
+  assertEquals(sendsWholeBody(undefined), false);
+  assertEquals(sendsWholeBody({ oneOf: [{ type: "string" }] }), true);
+  assertEquals(sendsWholeBody({ type: "object", required: ["id"] }), true);
+  assertEquals(
+    sendsWholeBody({ additionalProperties: { type: "string" } }),
+    true,
+  );
+  assertEquals(
+    sendsWholeBody({ type: "object", properties: { a: { type: "string" } } }),
+    false,
+  );
+  assertEquals(
+    sendsWholeBody({ type: "array", items: { type: "object" } }),
+    false,
+  );
+  // A closed empty object accepts no keys: nothing to carry.
+  assertEquals(
+    sendsWholeBody({ type: "object", additionalProperties: false }),
+    false,
+  );
+  // An empty `properties` (a flattened allOf) declares no fields either.
+  assertEquals(sendsWholeBody({ type: "object", properties: {} }), true);
+});
+
+Deno.test("generateModelSource: a whole body is optional unless required, and checks its required names", () => {
+  const body = { type: "object", required: ["id"] } as const;
+  const optional = makeOp({
+    httpMethod: "put",
+    path: "/zones/{zone_id}/api_gateway/things",
+    operationId: "things-update-many",
+    requestBody: { ...body, required: ["id"] },
+  });
+  let group = makeGroup(optional);
+  let src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertStringIncludes(src, '["id"].every((k) => k in b)');
+  assertStringIncludes(src, "}).optional()");
+
+  const required = { ...optional, requestBodyRequired: true };
+  group = makeGroup(required);
+  src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(src.includes("}).optional()"), false);
+});
+
+Deno.test("generateModelSource: a body with fields that accepts others keeps the extra arguments", () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/chat",
+    operationId: "chat-create",
+    requestBody: {
+      type: "object",
+      properties: { messages: { type: "array", items: { type: "object" } } },
+      additionalProperties: true,
+    },
+  });
+  const group = makeGroup(op);
+  const src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(/\}\)\.passthrough\(\),\s*execute/.test(src), true);
+});
+
+Deno.test("generateModelSource: a free-form body is taken and sent as `body`", () => {
+  const op = makeOp({
+    httpMethod: "patch",
+    path: "/zones/{zone_id}/api_gateway/discovery/operations",
+    operationId: "api-shield-patch-discovered-operations",
+    summary: "Patch discovered operations",
+    requestBody: {
+      type: "object",
+      additionalProperties: {
+        type: "object",
+        properties: { state: { type: "string" } },
+      },
+    },
+  });
+  const group = makeGroup(op);
+  const src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertStringIncludes(src, "body: z.record(z.string(), z.object({");
+  assertStringIncludes(src, "args.body");
+});
+
+Deno.test("generateModelSource: a caller-chosen body id is declared; a read-only one is not", () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/variants",
+    operationId: "variants-create",
+    requestBody: {
+      type: "object",
+      properties: { id: { type: "string" }, options: { type: "object" } },
+      required: ["id"],
+    },
+  });
+  let group = makeGroup(op);
+  let src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(/\n\s+id: z\.string\(\),/.test(src), true);
+
+  const readOnly = makeOp({
+    ...op,
+    requestBody: {
+      type: "object",
+      properties: {
+        id: { type: "string", readOnly: true },
+        name: { type: "string" },
+      },
+    },
+  });
+  group = makeGroup(readOnly);
+  src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(/\n\s+id: z\.string\(\)/.test(src), false);
+});
+
+Deno.test("argumentsKeepUndeclaredKeys: follows the arguments schema, not the raw body", () => {
+  const closedUnion = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/consumers",
+    requestBody: {
+      type: "object",
+      oneOf: [
+        {
+          type: "object",
+          properties: { type: { type: "string", enum: ["worker"] } },
+        },
+        {
+          type: "object",
+          properties: { type: { type: "string", enum: ["http_pull"] } },
+        },
+      ],
+    },
+  });
+  assertEquals(argumentsKeepUndeclaredKeys(closedUnion), false);
+  const overlapping = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/topup",
+    requestBody: {
+      oneOf: [
+        { type: "object", properties: { amount: { type: "number" } } },
+        {
+          type: "object",
+          properties: {
+            amount: { type: "number" },
+            payment_method_id: { type: "string" },
+          },
+        },
+      ],
+    },
+  });
+  assertEquals(argumentsKeepUndeclaredKeys(overlapping), true);
+  const redacted = makeOp({
+    httpMethod: "put",
+    path: "/zones/{zone_id}/api_gateway/tunnels",
+    requestBody: { type: "object", "x-swamp-sensitive": true },
+  });
+  assertEquals(argumentsKeepUndeclaredKeys(redacted), false);
 });

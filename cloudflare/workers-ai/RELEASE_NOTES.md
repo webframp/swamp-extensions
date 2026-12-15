@@ -1,11 +1,33 @@
-## 2026.11.26.1
+## 2026.12.15.1
 
-**Fixed:** GET methods that declare query parameters ignored them: the request went out without the filters, so a call always returned the unfiltered default. Affected: `get_invoice_history`, `get_usage_history`, `list_gateway_dynamic_routes`, `list_gateway_dynamic_route_deployments`, `list_gateway_dynamic_route_versions`, `get_model_schema`, `get_workers_ai_search_model`. They now send their query parameters, and a call that supplies any writes its own instance (suffixed with a hash of the query) instead of overwriting the shared one. Calls without query arguments keep their existing instance names.
+**Fixed:** `aig_billing_set_topup_config` always sent an empty body, because
+Cloudflare declares its body as a choice of two shapes the generator turned into
+an argument schema with no fields. It now takes a `body` argument with `amount`
+and `threshold`, plus `payment_method_id` and `setup_idempotency_key` when a
+payment method is being set up.
 
-**Added:** Custom domain methods (`list_custom_domain`, `create_custom_domain`, `delete_custom_domain`), model alias methods (list, get, create, update, delete), logging state (`get_logging_state`, `patch_logging_state`), AI Gateway billing and provider methods (`aig_billing_set_topup_config`, `get_topup_eligibility`, `aig_config_test_providers`, `get_aig_config_fetch_providers`, `get_aig_config_fetch_custom_domain`), `create_workers_ai_ai_gateway_web_search`, `delete_finetune`, `get_workers_ai_download_finetune_asset`, and `ai_search_namespace_purge_instance_cache`.
+**Fixed:** `workers_ai_post_run_model` sent the wrong body for most requests,
+because the body matched an earlier model's shape and was reduced to that
+shape's fields. Chat and summarization requests were sent as `{}`. A
+text-generation request lost `max_tokens` and gained image settings
+(`guidance: 7.5`, `num_steps: 20`, `strength: 1`). A translation request lost
+`source_lang` and `target_lang`. Every body now reaches the model as given,
+including `messages`, `max_tokens`, `target_lang` and
+`response_format.json_schema`, and swamp adds no defaults; the model applies its
+own.
 
-**Removed:** 123 methods the API no longer exposes. Roughly 113 are per-model run methods (`create_workers_ai_post_run_*`, `workers_ai_post_run_*`, and `get_workers_ai_post_websocket_run_*`); the API no longer publishes one operation per model. Also removed: `create_ai_search_instance_search`, `create_ai_search_instance_chat_completion`, `get_ai_search_stats`, `get_ai_search_fetch_instance`, `update_ai_search_instance_change_job_status`, `create_aig_billing_set_topup_config`, `get_topup_config`, `get_topup_limits`, `get_spending_limit`, and `delete_spending_limit`.
+**Fixed:** `create_workers_ai_post_run_generic` always sent an empty `input`,
+and the `conditions` of dynamic routes arrived empty. Both now reach the API as
+given.
 
-**Changed:** AI Search methods now sit under a namespace. `create_instance`, `update_instance`, `delete_instance`, `list_jobs`, `create_job`, `get_job`, `list_job_logs`, `get_ai_search_namespace_fetch_instance`, `update_ai_search_move_instance`, `create_ai_search_namespace_instance_chat_completion`, `list_items`, `create_or_update_item`, `get_item`, `update_ai_search_namespace_instance_sync_item`, `delete_item`, `list_item_chunks`, `list_ai_search_namespace_instance_logs_item`, `update_ai_search_namespace_instance_change_job_status`, `create_ai_search_namespace_instance_search`, `get_ai_search_namespace_stats` require a `namespace` argument, and instance, job and item calls go to `/ai-search/namespaces/{namespace}/instances/...`. 13 of them took the namespace as `name` before; that argument is replaced by `namespace`. Argument types also changed on `create_account_provider`, `update_account_provider`, `create_gateway`, `create_aig_config_post_gateway_dynamic_route`, `update_gateway_dynamic_route`, `update_gateway`, `create_ai_search_namespace_multi_instance_chat_completion`, `create_ai_search_namespace_multi_instance_search`, `workers_ai_post_run_model`; `create_workers_ai_post_run_generic` no longer takes `options`.
+**Fixed:** `create_ai_search_namespace_instance_chat_completion` and
+`create_ai_search_namespace_multi_instance_chat_completion` dropped every
+argument the spec does not list but the API accepts, such as `temperature` and
+`max_tokens`. They now send them, and so do the four AI Search chat and search
+methods for undeclared keys inside each of `messages` (such as a message's
+`name`) and inside `metadata.created_from_emdash_plugin` on `create_instance`
+and `update_instance`.
 
-**Upgrade note:** Regenerated from the current Cloudflare OpenAPI spec (api-schemas df5b788). Callers of the methods listed under Changed must update their arguments. Other methods are unchanged.
+**Fixed:** `create_gateway` and `create_instance` dropped the `id` you choose
+for the new gateway or AI Search instance, so Cloudflare rejected the request.
+They now take `id` as a required argument.

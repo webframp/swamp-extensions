@@ -16,7 +16,11 @@
 
 import type { ServiceConfig } from "../config.ts";
 import { OUTPUT_BASE, SWAMP_TESTING_VERSION } from "../config.ts";
-import { type ClassifiedMethod, planSecrets } from "./method_classifier.ts";
+import {
+  argumentsKeepUndeclaredKeys,
+  type ClassifiedMethod,
+  planSecrets,
+} from "./method_classifier.ts";
 import { formatPath } from "./sensitivity.ts";
 
 /** Generate manifest.yaml content */
@@ -145,8 +149,27 @@ Apache-2.0 — see [LICENSE.md](LICENSE.md).
  */
 export function generateSecretsSection(methods: ClassifiedMethod[]): string {
   const plan = planSecrets(methods);
+  // A table cell: backslashes first, so the `\|` added for a pipe is the only
+  // escape in the result.
+  const code = (name: string) =>
+    `\`${
+      name.replace(/`/g, "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|")
+    }\``;
   const cell = (items: string[]) =>
-    items.length > 0 ? items.map((i) => `\`${i}\``).join(", ") : "—";
+    items.length > 0 ? items.map(code).join(", ") : "—";
+  // An argument redacted whole is the one to pass from a vault; name it, with
+  // the secrets it holds.
+  const inputsCell = (
+    entry: { inputArgs: Record<string, string[]>; inputsOutside: string[] },
+  ) => {
+    const parts = Object.entries(entry.inputArgs)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([arg, secrets]) =>
+        secrets.length > 0 ? `${code(arg)} (${cell(secrets)})` : code(arg)
+      );
+    if (entry.inputsOutside.length > 0) parts.push(cell(entry.inputsOutside));
+    return parts.length > 0 ? parts.join(", ") : "—";
+  };
   const rows: string[] = [];
   for (const method of methods) {
     const entry = plan.methods.get(method.name);
@@ -158,12 +181,14 @@ export function generateSecretsSection(methods: ClassifiedMethod[]): string {
     if (entry.dropRoot) removed.push("(the returned value)");
     if (entry.inputs.length + vaulted.length + removed.length === 0) continue;
     rows.push(
-      `| \`${method.name}\` | ${cell(entry.inputs)} | ${cell(vaulted)} | ${
+      `| \`${method.name}\` | ${inputsCell(entry)} | ${cell(vaulted)} | ${
         cell(removed)
       } |`,
     );
   }
-  if (rows.length === 0) return "";
+  const open = methods.filter((m) => argumentsKeepUndeclaredKeys(m.operation))
+    .map((m) => m.name);
+  if (rows.length === 0 && open.length === 0) return "";
 
   const entries = [...plan.methods.values()];
   const paragraphs: string[] = [];
@@ -187,15 +212,27 @@ vault, so the method deletes those before it stores the result.`,
     );
   }
 
-  return `
-## Secrets
+  if (open.length > 0) {
+    paragraphs.push(
+      `${andList(open.map(code))} also ${
+        open.length === 1
+          ? "sends keys its arguments do"
+          : "send keys their arguments do"
+      } not declare, as given. Swamp cannot redact such a key, so it is recorded
+in run history in plain text: never put a secret in one.`,
+    );
+  }
 
-${paragraphs.join("\n\n")}
-
+  const table = rows.length === 0 ? "" : `
 | Method | Secret inputs | Stored in a vault | Removed before storing |
 |--------|---------------|-------------------|------------------------|
 ${rows.join("\n")}
 `;
+  return `
+## Secrets
+
+${paragraphs.join("\n\n")}
+${table}`;
 }
 
 /**
@@ -833,4 +870,11 @@ under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 `;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function andList(items: string[]): string {
+  return items.length <= 1
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }

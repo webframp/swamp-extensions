@@ -46,6 +46,7 @@ Deno.test("workers-scripts model: has expected methods", () => {
   assertExists(model.methods.patch_script_secrets_bulk);
   assertExists(model.methods.get_script_secret);
   assertExists(model.methods.delete_script_secret);
+  assertExists(model.methods.worker_script_get_settings);
   assertExists(model.methods.get_subdomain);
   assertExists(model.methods.create_worker_script_post_subdomain);
   assertExists(model.methods.delete_subdomain);
@@ -56,6 +57,8 @@ Deno.test("workers-scripts model: has expected methods", () => {
   assertExists(model.methods.update_usage_model);
   assertExists(model.methods.list_versions);
   assertExists(model.methods.get_version_detail);
+  assertExists(model.methods.worker_script_environment_get_settings);
+  assertExists(model.methods.worker_script_environment_patch_settings);
 });
 
 Deno.test("workers-scripts model: has expected resources", () => {
@@ -72,6 +75,7 @@ Deno.test("workers-scripts model: has expected resources", () => {
   assertExists(model.resources["put_script_secret"]);
   assertExists(model.resources["patch_script_secrets_bulk"]);
   assertExists(model.resources["script_secret"]);
+  assertExists(model.resources["worker_script_get_settings"]);
   assertExists(model.resources["subdomain"]);
   assertExists(model.resources["worker_script_post_subdomain"]);
   assertExists(model.resources["list_tails"]);
@@ -80,6 +84,8 @@ Deno.test("workers-scripts model: has expected resources", () => {
   assertExists(model.resources["usage_model"]);
   assertExists(model.resources["list_versions"]);
   assertExists(model.resources["version_detail"]);
+  assertExists(model.resources["worker_script_environment_get_settings"]);
+  assertExists(model.resources["worker_script_environment_patch_settings"]);
 });
 
 // ---------------------------------------------------------------------------

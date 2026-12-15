@@ -34,7 +34,8 @@ export const MAX_PAGES = 20;
 /**
  * Service definition — maps a logical Cloudflare service to an extension.
  *
- * pathPrefixes: OpenAPI path prefixes that belong to this service
+ * pathPrefixes: OpenAPI path prefixes that belong to this service, matched by
+ *   whole path segment (`/a/b` matches `/a/b/c`, not `/a/bc`)
  * tags: OpenAPI tags that belong to this service (alternative/supplement to paths)
  * scope: what globalArgs the extension needs
  * description: manifest description
@@ -55,6 +56,19 @@ export interface ServiceConfig {
   labels: string[];
   /** Skip these specific paths even if they match prefixes */
   excludePaths?: string[];
+  /**
+   * Path prefixes that mirror this service's primary endpoints, such as
+   * Cloudflare's Registrar sandbox. Their operations join the service, but
+   * name their methods only after every primary operation has, so a mirrored
+   * operation never takes a primary one's method name.
+   */
+  variantPathPrefixes?: string[];
+  /**
+   * Word appended to the description of each method under
+   * `variantPathPrefixes`, such as "sandbox", so a variant method never reads
+   * the same as the primary one it mirrors.
+   */
+  variantLabel?: string;
 }
 
 /**
@@ -109,7 +123,11 @@ export const SERVICES: ServiceConfig[] = [
     name: "workers-ai",
     description:
       "Cloudflare Workers AI — model inference, fine-tuning, LoRA adapters",
-    pathPrefixes: ["/accounts/{account_id}/ai"],
+    pathPrefixes: [
+      "/accounts/{account_id}/ai",
+      "/accounts/{account_id}/ai-gateway",
+      "/accounts/{account_id}/ai-search",
+    ],
     scope: "account",
     labels: ["cloudflare", "ai", "inference", "workers"],
   },
@@ -198,6 +216,8 @@ export const SERVICES: ServiceConfig[] = [
     description:
       "Cloudflare Registrar — domain registration, transfers, contacts",
     pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    variantLabel: "sandbox",
     scope: "account",
     labels: ["cloudflare", "registrar", "domains"],
   },
@@ -240,6 +260,7 @@ export const SERVICES: ServiceConfig[] = [
     pathPrefixes: [
       "/accounts/{account_id}/workers/scripts",
       "/accounts/{account_id}/workers/services",
+      "/accounts/{account_id}/workers/scripts-search",
     ],
     scope: "account",
     labels: ["cloudflare", "workers", "serverless", "scripts"],

@@ -101,6 +101,12 @@ const SENSITIVE_NAMES = new Set([
   "psk",
   "pre_shared_key",
   "stream_key",
+  // A domain's EPP/authorization code: whoever holds it can transfer the
+  // domain to another registrar.
+  "auth_code",
+  "authcode",
+  "epp_code",
+  "authorization_code",
 ]);
 
 /**
@@ -491,6 +497,71 @@ function trimToKey(path: SensitivePath): SensitivePath {
 // ---------------------------------------------------------------------------
 
 /**
+ * Mark each opaque argument (a `$ref` or `allOf` the type mapper cannot
+ * expand) that holds a secret anywhere inside it as sensitive as a whole, so
+ * swamp redacts the value. Without this, an Access identity provider's
+ * `config.client_secret` or a Hyperdrive origin's `password` is accepted as
+ * plain data. Returns a copy wherever it marks something: nodes shared with
+ * the spec's components (and so with response schemas) are never changed.
+ */
+export function markOpaqueInputSecrets(
+  spec: OpenAPISpec,
+  schema: SchemaObject | undefined,
+  onMark?: (path: string[], secrets: string[]) => void,
+  depth = 0,
+  path: string[] = [],
+): SchemaObject | undefined {
+  if (!schema || depth > MAX_DEPTH || schema.$ref) return schema;
+  let changed = false;
+  // Only a named property can carry the mark: the type mapper marks fields,
+  // not array items, map values or union members. Those are searched for
+  // opaque properties deeper down, but never marked themselves.
+  const descend = (node: SchemaObject, key?: string): SchemaObject => {
+    const next = markOpaqueInputSecrets(
+      spec,
+      node,
+      onMark,
+      depth + 1,
+      key === undefined ? path : [...path, key],
+    )!;
+    if (next !== node) changed = true;
+    return next;
+  };
+  const mark = (name: string, node: SchemaObject): SchemaObject => {
+    if (node["x-swamp-sensitive"]) return node;
+    if (hidesFields(node)) {
+      const secrets = new Set<string>();
+      let found = false;
+      walkLeaves(spec, node, false, (_path, leaf) => {
+        found = true;
+        if (leaf) secrets.add(leaf);
+      }, [{ k: "_" }]);
+      if (!found) return node;
+      changed = true;
+      onMark?.([...path, name], [...secrets].sort());
+      return { ...node, "x-swamp-sensitive": true };
+    }
+    return descend(node, name);
+  };
+  const result: SchemaObject = { ...schema };
+  if (schema.properties) {
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([k, v]) => [k, mark(k, v)]),
+    );
+  }
+  if (schema.items) result.items = descend(schema.items);
+  if (schema.oneOf) result.oneOf = schema.oneOf.map((v) => descend(v));
+  if (schema.anyOf) result.anyOf = schema.anyOf.map((v) => descend(v));
+  if (
+    schema.additionalProperties &&
+    typeof schema.additionalProperties === "object"
+  ) {
+    result.additionalProperties = descend(schema.additionalProperties);
+  }
+  return changed ? result : schema;
+}
+
+/**
  * Names of every secret a request accepts, for the README. Crosses `$ref`, so
  * it reports secrets nested inside opaque arguments too (a Hyperdrive origin's
  * `password`), which the arguments schema cannot mark individually.
@@ -539,6 +610,17 @@ export function emitsObject(s: SchemaObject): boolean {
   if (s.enum || s.oneOf || s.anyOf) return false;
   if (!s.properties) return false;
   return s.type === undefined || s.type === "object";
+}
+
+/**
+ * True when the arguments schema cannot mark a secret inside this node field
+ * by field: the node is opaque, a union with an opaque member (which accepts
+ * anything), or an array of opaque items.
+ */
+function hidesFields(s: SchemaObject): boolean {
+  if (isOpaque(s)) return true;
+  if ((s.oneOf ?? s.anyOf)?.some(isOpaque)) return true;
+  return s.type === "array" && s.items !== undefined && isOpaque(s.items);
 }
 
 /** True when the type mapper can only emit this node as `z.unknown()`. */

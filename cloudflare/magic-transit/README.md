@@ -117,6 +117,14 @@ swamp model create @webframp/cloudflare/magic-transit cf-magic-transit \
 | `update`                                                            | Update Connector                                |
 | `update_mconn_connectors_edit`                                      | Edit Connector                                  |
 | `delete`                                                            | Delete Connector                                |
+| `mconn_connector_interrupts_list`                                   | List Interrupts                                 |
+| `mconn_connector_interrupts_create`                                 | Create Interrupt                                |
+| `mconn_connector_telemetry_events_list`                             | List Events                                     |
+| `mconn_connector_telemetry_events_latest_get`                       | Get latest Events                               |
+| `mconn_connector_telemetry_events_get`                              | Get Event                                       |
+| `mconn_connector_telemetry_snapshots_list`                          | List Snapshots                                  |
+| `mconn_connector_telemetry_snapshots_latest_get`                    | Get latest Snapshots                            |
+| `mconn_connector_telemetry_snapshots_get`                           | Get Snapshot                                    |
 | `list_gre_tunnels`                                                  | List GRE tunnels                                |
 | `create_gre_tunnels`                                                | Create a GRE tunnel                             |
 | `update_multiple_gre_tunnels`                                       | Update multiple GRE tunnels                     |
@@ -192,12 +200,17 @@ those names as a read.
 Swamp cannot move a secret that sits inside a list, map or union into a vault,
 so the method deletes those before it stores the result.
 
-| Method                                                              | Secret inputs | Stored in a vault | Removed before storing            |
-| ------------------------------------------------------------------- | ------------- | ----------------- | --------------------------------- |
-| `create_ipsec_tunnels`                                              | `psk`         | —                 | —                                 |
-| `create_magic_ipsec_tunnels_set_pre_shared_keys_for_ipsec_tunnels`  | `psk`         | —                 | `successfully_applied_psks{}.psk` |
-| `update_ipsec_tunnel`                                               | `psk`         | —                 | —                                 |
-| `magic_ipsec_tunnels_generate_pre_shared_key_psk_for_ipsec_tunnels` | —             | `psk`             | —                                 |
+`update_multiple_interconnects` and `update_multiple_gre_tunnels` also send keys
+their arguments do not declare, as given. Swamp cannot redact such a key, so it
+is recorded in run history in plain text: never put a secret in one.
+
+| Method                                                              | Secret inputs  | Stored in a vault | Removed before storing            |
+| ------------------------------------------------------------------- | -------------- | ----------------- | --------------------------------- |
+| `create_ipsec_tunnels`                                              | `psk`          | —                 | —                                 |
+| `update_multiple_ipsec_tunnels`                                     | `body` (`psk`) | —                 | —                                 |
+| `create_magic_ipsec_tunnels_set_pre_shared_keys_for_ipsec_tunnels`  | `psks` (`psk`) | —                 | `successfully_applied_psks{}.psk` |
+| `update_ipsec_tunnel`                                               | `psk`          | —                 | —                                 |
+| `magic_ipsec_tunnels_generate_pre_shared_key_psk_for_ipsec_tunnels` | —              | `psk`             | —                                 |
 
 ## Development
 

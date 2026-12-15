@@ -28,32 +28,62 @@ Deno.test("registrar model: has globalArguments with apiToken", () => {
 
 Deno.test("registrar model: has expected methods", () => {
   assertExists(model.methods);
-  assertExists(model.methods.create_sandbox_registrar_domain_discovery_check);
-  assertExists(model.methods.get_sandbox_registrar_domain_discovery_search);
-  assertExists(model.methods.list);
-  assertExists(model.methods.get);
-  assertExists(model.methods.create);
-  assertExists(model.methods.update);
-  assertExists(model.methods.get_status);
-  assertExists(model.methods.get_update_status);
   assertExists(model.methods.create_registrar_domain_discovery_check);
   assertExists(model.methods.get_registrar_domain_discovery_search);
   assertExists(model.methods.create_registrar_domain_discovery_transfer_check);
+  assertExists(model.methods.list);
+  assertExists(model.methods.get);
+  assertExists(model.methods.registrar_domain_registration_list);
+  assertExists(model.methods.create);
+  assertExists(model.methods.registrar_domain_registration_get);
+  assertExists(model.methods.update);
+  assertExists(model.methods.get_status);
+  assertExists(model.methods.registrar_domain_transfer_in_create);
+  assertExists(model.methods.registrar_domain_transfer_get_status);
+  assertExists(model.methods.get_update_status);
+  assertExists(model.methods.create_sandbox_registrar_domain_discovery_check);
+  assertExists(model.methods.get_sandbox_registrar_domain_discovery_search);
+  assertExists(model.methods.sandbox_registrar_extension_list);
+  assertExists(model.methods.sandbox_registrar_extension_get);
+  assertExists(model.methods.sandbox_registrar_domain_registration_list);
+  assertExists(model.methods.sandbox_registrar_domain_registration_create);
+  assertExists(model.methods.sandbox_registrar_domain_registration_get);
+  assertExists(model.methods.sandbox_registrar_domain_registration_update);
+  assertExists(model.methods.sandbox_registrar_domain_registration_get_status);
+  assertExists(
+    model.methods.sandbox_registrar_domain_registration_get_update_status,
+  );
 });
 
 Deno.test("registrar model: has expected resources", () => {
   assertExists(model.resources);
-  assertExists(model.resources["sandbox_registrar_domain_discovery_check"]);
-  assertExists(model.resources["sandbox_registrar_domain_discovery_search"]);
-  assertExists(model.resources["list"]);
-  assertExists(model.resources["get"]);
-  assertExists(model.resources["create"]);
-  assertExists(model.resources["update"]);
-  assertExists(model.resources["status"]);
-  assertExists(model.resources["update_status"]);
   assertExists(model.resources["registrar_domain_discovery_check"]);
   assertExists(model.resources["registrar_domain_discovery_search"]);
   assertExists(model.resources["registrar_domain_discovery_transfer_check"]);
+  assertExists(model.resources["list"]);
+  assertExists(model.resources["get"]);
+  assertExists(model.resources["registrar_domain_registration_list"]);
+  assertExists(model.resources["create"]);
+  assertExists(model.resources["registrar_domain_registration_get"]);
+  assertExists(model.resources["update"]);
+  assertExists(model.resources["status"]);
+  assertExists(model.resources["registrar_domain_transfer_in_create"]);
+  assertExists(model.resources["registrar_domain_transfer_get_status"]);
+  assertExists(model.resources["update_status"]);
+  assertExists(model.resources["sandbox_registrar_domain_discovery_check"]);
+  assertExists(model.resources["sandbox_registrar_domain_discovery_search"]);
+  assertExists(model.resources["sandbox_registrar_extension_list"]);
+  assertExists(model.resources["sandbox_registrar_extension_get"]);
+  assertExists(model.resources["sandbox_registrar_domain_registration_list"]);
+  assertExists(model.resources["sandbox_registrar_domain_registration_create"]);
+  assertExists(model.resources["sandbox_registrar_domain_registration_get"]);
+  assertExists(model.resources["sandbox_registrar_domain_registration_update"]);
+  assertExists(
+    model.resources["sandbox_registrar_domain_registration_get_status"],
+  );
+  assertExists(
+    model.resources["sandbox_registrar_domain_registration_get_update_status"],
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -117,12 +147,12 @@ function installFetchMock(mockUrl: string): () => void {
 
 Deno.test({
   name:
-    "registrar model: create_sandbox_registrar_domain_discovery_check creates and writes resource",
+    "registrar model: create_registrar_domain_discovery_check creates and writes resource",
   sanitizeResources: false,
   fn: async () => {
     const mockData = { "domains": [null], "id": "new-123" };
     const { url, server } = startMockCfServer({
-      "/registrar-sandbox/domain-check": { result: mockData },
+      "/registrar/domain-check": { result: mockData },
     });
     const uninstall = installFetchMock(url);
 
@@ -145,7 +175,7 @@ Deno.test({
             ctx: unknown,
           ) => Promise<{ dataHandles: unknown[] }>;
         }
-      >).create_sandbox_registrar_domain_discovery_check.execute({
+      >).create_registrar_domain_discovery_check.execute({
         "domains": [null],
       }, context);
       assertEquals(result.dataHandles.length, 1);
@@ -166,12 +196,12 @@ Deno.test({
 
 Deno.test({
   name:
-    "registrar model: get_sandbox_registrar_domain_discovery_search fetches and writes resource",
+    "registrar model: get_registrar_domain_discovery_search fetches and writes resource",
   sanitizeResources: false,
   fn: async () => {
     const mockData = { "domains": [null] };
     const { url, server } = startMockCfServer({
-      "/registrar-sandbox/domain-search": { result: mockData },
+      "/registrar/domain-search": { result: mockData },
     });
     const uninstall = installFetchMock(url);
 
@@ -194,7 +224,7 @@ Deno.test({
             ctx: unknown,
           ) => Promise<{ dataHandles: unknown[] }>;
         }
-      >).get_sandbox_registrar_domain_discovery_search.execute({}, context);
+      >).get_registrar_domain_discovery_search.execute({}, context);
       assertEquals(result.dataHandles.length, 1);
 
       const resources = getWrittenResources();
@@ -220,7 +250,7 @@ Deno.test({
       "transfer_schema": {},
     }];
     const { url, server } = startMockCfServer({
-      "/registrar-sandbox/extensions": { result: mockData, isCollection: true },
+      "/registrar/extensions": { result: mockData, isCollection: true },
     });
     const uninstall = installFetchMock(url);
 
@@ -273,7 +303,7 @@ Deno.test({
       "updated_at": "2024-01-01T00:00:00Z",
     };
     const { url, server } = startMockCfServer({
-      "/registrar-sandbox/registrations/test-id-123": { result: mockData },
+      "/registrar/registrations/test-id-123": { result: mockData },
     });
     const uninstall = installFetchMock(url);
 
@@ -314,6 +344,56 @@ Deno.test({
       assertExists(
         (model.resources as Record<string, unknown>)[resources[0].specName],
       );
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "registrar model: registrar_domain_transfer_in_create creates and writes resource",
+  sanitizeResources: false,
+  fn: async () => {
+    const mockData = { "id": "new-123" };
+    const { url, server } = startMockCfServer({
+      "/registrar/registrations/test-id-123/transfer-in": { result: mockData },
+    });
+    const uninstall = installFetchMock(url);
+
+    try {
+      const { context, getWrittenResources } = createModelTestContext({
+        globalArgs: { "apiToken": "test-token", "accountId": "acct-123" },
+        definition: {
+          id: "test-id",
+          name: "test-registrar",
+          version: 1,
+          tags: {},
+        },
+      });
+
+      const result = await (model.methods as Record<
+        string,
+        {
+          execute: (
+            args: Record<string, unknown>,
+            ctx: unknown,
+          ) => Promise<{ dataHandles: unknown[] }>;
+        }
+      >).registrar_domain_transfer_in_create.execute({
+        "id": "fixture-123",
+        "domain_name": "test-id-123",
+      }, context);
+      assertEquals(result.dataHandles.length, 1);
+
+      const resources = getWrittenResources();
+      assertEquals(resources.length, 1);
+      // The spec written must be one the model declares, or swamp rejects it.
+      assertExists(
+        (model.resources as Record<string, unknown>)[resources[0].specName],
+      );
+      assertEquals(resources[0].name, "new-123");
     } finally {
       uninstall();
       await server.shutdown();

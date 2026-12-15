@@ -38,35 +38,38 @@ swamp model create @webframp/cloudflare/workers-scripts cf-workers-scripts \
 
 ## Methods
 
-| Method                                | Description                   |
-| ------------------------------------- | ----------------------------- |
-| `list_workers`                        | List Workers                  |
-| `list_worker_script_search_workers`   | Search Workers                |
-| `delete_worker`                       | Delete Worker                 |
-| `create_assets_upload_session`        | Create Assets Upload Session  |
-| `list_deployments`                    | List Deployments              |
-| `create_deployment`                   | Create Deployment             |
-| `get_deployment`                      | Get Deployment                |
-| `delete_deployment`                   | Delete Deployment             |
-| `get_cron_triggers`                   | Get Cron Triggers             |
-| `update_cron_triggers`                | Update Cron Triggers          |
-| `get_settings`                        | Get Script Settings           |
-| `patch_settings`                      | Patch Script Settings         |
-| `list_script_secrets`                 | List script secrets           |
-| `put_script_secret`                   | Add script secret             |
-| `patch_script_secrets_bulk`           | Patch multiple script secrets |
-| `get_script_secret`                   | Get secret binding            |
-| `delete_script_secret`                | Delete script secret          |
-| `get_subdomain`                       | Get Worker subdomain          |
-| `create_worker_script_post_subdomain` | Post Worker subdomain         |
-| `delete_subdomain`                    | Delete Worker subdomain       |
-| `list_tails`                          | List Tails                    |
-| `worker_tail_logs_start_tail`         | Start Tail                    |
-| `delete_tail`                         | Delete Tail                   |
-| `get_worker_script_fetch_usage_model` | Fetch Usage Model             |
-| `update_usage_model`                  | Update Usage Model            |
-| `list_versions`                       | List Versions                 |
-| `get_version_detail`                  | Get Version Detail            |
+| Method                                     | Description                                    |
+| ------------------------------------------ | ---------------------------------------------- |
+| `list_workers`                             | List Worker Scripts                            |
+| `list_worker_script_search_workers`        | Search Worker Scripts                          |
+| `delete_worker`                            | Delete Worker                                  |
+| `create_assets_upload_session`             | Create Worker Assets Upload Session            |
+| `list_deployments`                         | List Worker Deployments                        |
+| `create_deployment`                        | Create Worker Deployment                       |
+| `get_deployment`                           | Get Worker Deployment                          |
+| `delete_deployment`                        | Delete Worker Deployment                       |
+| `get_cron_triggers`                        | Get Worker Script Schedules (Cron Triggers)    |
+| `update_cron_triggers`                     | Update Worker Script Schedules (Cron Triggers) |
+| `get_settings`                             | Get Worker Script Settings                     |
+| `patch_settings`                           | Patch Worker Script Settings                   |
+| `list_script_secrets`                      | List secrets bound to a Worker script          |
+| `put_script_secret`                        | Add a secret to a Worker script                |
+| `patch_script_secrets_bulk`                | Patch multiple Worker script secrets           |
+| `get_script_secret`                        | Get a secret binding                           |
+| `delete_script_secret`                     | Delete Worker script secret                    |
+| `worker_script_get_settings`               | Get Worker Script and Version Settings         |
+| `get_subdomain`                            | Get Worker Script Subdomain                    |
+| `create_worker_script_post_subdomain`      | Update Worker Script Subdomain                 |
+| `delete_subdomain`                         | Delete Worker Script Subdomain                 |
+| `list_tails`                               | List Worker Tails                              |
+| `worker_tail_logs_start_tail`              | Start Worker Tail                              |
+| `delete_tail`                              | Delete Worker Tail                             |
+| `get_worker_script_fetch_usage_model`      | Get Worker Script Usage Model                  |
+| `update_usage_model`                       | Replace Worker Script Usage Model              |
+| `list_versions`                            | List Versions                                  |
+| `get_version_detail`                       | Get Worker Script Version                      |
+| `worker_script_environment_get_settings`   | Get Worker Environment Settings                |
+| `worker_script_environment_patch_settings` | Patch Worker Environment Settings              |
 
 ## Secrets
 
@@ -77,6 +80,11 @@ When a method returns a secret, swamp stores it in a vault and the resource
 keeps only a vault reference. Because the model declares such fields, swamp
 refuses to run any of its methods, reads included, until a vault exists
 (`swamp vault create local_encryption cloudflare`).
+
+`create_assets_upload_session`, `put_script_secret` and
+`patch_script_secrets_bulk` also send keys their arguments do not declare, as
+given. Swamp cannot redact such a key, so it is recorded in run history in plain
+text: never put a secret in one.
 
 | Method                         | Secret inputs                              | Stored in a vault | Removed before storing |
 | ------------------------------ | ------------------------------------------ | ----------------- | ---------------------- |

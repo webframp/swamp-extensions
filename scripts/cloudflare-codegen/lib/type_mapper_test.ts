@@ -114,6 +114,14 @@ Deno.test("type_mapper: empty object", () => {
   assertEquals(schemaToZod(schema), "z.object({})");
 });
 
+Deno.test("type_mapper: an unresolved allOf object keeps the caller's keys", () => {
+  const schema: SchemaObject = {
+    type: "object",
+    allOf: [{ $ref: "#/components/schemas/registrar_registration_contacts" }],
+  };
+  assertEquals(schemaToZod(schema), "z.object({}).passthrough()");
+});
+
 Deno.test("type_mapper: object with properties", () => {
   const schema: SchemaObject = {
     type: "object",
@@ -267,4 +275,59 @@ Deno.test("type_mapper: x-swamp-loose objects keep unknown keys", () => {
     },
   });
   assertEquals(out.includes("}).passthrough().nullable().optional()"), true);
+});
+
+Deno.test("type_mapper: keepAcceptedKeys keeps the keys of a free-form object", () => {
+  const free: SchemaObject = { type: "object" };
+  assertEquals(schemaToZod(free), "z.object({})");
+  assertEquals(
+    schemaToZod(free, { keepAcceptedKeys: true }),
+    "z.object({}).passthrough()",
+  );
+});
+
+Deno.test("type_mapper: an overlapping argument union keeps every key and adds no defaults", () => {
+  const union: SchemaObject = {
+    oneOf: [
+      {
+        type: "object",
+        properties: {
+          prompt: { type: "string" },
+          steps: { type: "integer", default: 20 },
+        },
+        required: ["prompt"],
+      },
+      {
+        type: "object",
+        properties: {
+          prompt: { type: "string" },
+          max_tokens: { type: "integer" },
+          nested: { type: "object", properties: { a: { type: "string" } } },
+        },
+        required: ["prompt"],
+      },
+    ],
+  };
+  const out = schemaToZod(union, { keepAcceptedKeys: true });
+  assertEquals(out.includes(".default("), false);
+  // Both variants and the nested object keep unknown keys.
+  assertEquals(out.split(".passthrough()").length - 1, 3);
+  // Outside argument mode the union is emitted as before.
+  assertEquals(schemaToZod(union).includes(".default(20)"), true);
+  assertEquals(schemaToZod(union).includes(".passthrough()"), false);
+});
+
+Deno.test("type_mapper: keepAcceptedKeys keeps the extra keys of an object that accepts them", () => {
+  const message: SchemaObject = {
+    type: "object",
+    properties: { role: { type: "string" } },
+    additionalProperties: true,
+  };
+  assertEquals(
+    schemaToZod(message, { keepAcceptedKeys: true }).endsWith(
+      "}).passthrough()",
+    ),
+    true,
+  );
+  assertEquals(schemaToZod(message).includes("passthrough"), false);
 });

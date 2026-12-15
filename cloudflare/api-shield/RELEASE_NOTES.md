@@ -1,5 +1,6 @@
-## 2026.11.26.1
+## 2026.12.15.1
 
-**Removed:** `create_api_shield_expression_templates_fallthrough`, which the API no longer exposes.
-
-**Upgrade note:** Regenerated from the current Cloudflare OpenAPI spec (api-schemas df5b788). Apart from the fixes above, additive only.
+**Fixed:** `patch_discovered_operations` always sent `PATCH {}`, because
+Cloudflare declares its body as a map of operation IDs without fixed fields. It
+now takes the map as a `body` argument
+(`{"<operation_id>": {"state": "review"}}`) and sends it as given.

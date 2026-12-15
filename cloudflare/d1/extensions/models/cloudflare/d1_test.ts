@@ -40,6 +40,7 @@ Deno.test("d1 model: has expected methods", () => {
   assertExists(model.methods.d1_raw_database_query);
   assertExists(model.methods.get_bookmark);
   assertExists(model.methods.d1_time_travel_restore);
+  assertExists(model.methods.d1_undelete_database);
   assertExists(model.methods.list_insights_databases);
   assertExists(model.methods.list_insights_queries);
   assertExists(model.methods.list_insights_recommendations);
@@ -58,6 +59,7 @@ Deno.test("d1 model: has expected resources", () => {
   assertExists(model.resources["d1_raw_database_query"]);
   assertExists(model.resources["bookmark"]);
   assertExists(model.resources["d1_time_travel_restore"]);
+  assertExists(model.resources["d1_undelete_database"]);
   assertExists(model.resources["insights_databases"]);
   assertExists(model.resources["insights_queries"]);
   assertExists(model.resources["list_insights_recommendations"]);

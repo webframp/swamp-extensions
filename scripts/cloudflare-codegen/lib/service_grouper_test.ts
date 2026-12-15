@@ -4,11 +4,17 @@
 
 import { assertEquals } from "@std/assert";
 import {
+  anyOfBodyAsOneOf,
+  type GroupedOperation,
   groupOperations,
+  markFieldlessSecretBodies,
+  pathHasPrefix,
+  readOnlyIds,
+  unwrapEnvelopeBody,
   withTemplatePlaceholders,
 } from "./service_grouper.ts";
 import type { OpenAPISpec } from "./schema_fetcher.ts";
-import type { ServiceConfig } from "../config.ts";
+import { type ServiceConfig, SERVICES } from "../config.ts";
 
 function makeMinimalSpec(paths: Record<string, unknown>): OpenAPISpec {
   return {
@@ -152,6 +158,126 @@ Deno.test("service_grouper: excludes paths matching excludePaths", () => {
   assertEquals(groups.length, 1);
   assertEquals(groups[0].operations.length, 1);
   assertEquals(groups[0].operations[0].operationId, "list-scripts");
+});
+
+Deno.test("pathHasPrefix: matches whole path segments only", () => {
+  const prefix = "/accounts/{account_id}/registrar";
+  assertEquals(pathHasPrefix("/accounts/{account_id}/registrar", prefix), true);
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar/registrations", prefix),
+    true,
+  );
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar-sandbox/x", prefix),
+    false,
+  );
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar/x", `${prefix}/`),
+    true,
+  );
+  // A trailing slash on the prefix still matches the bare path.
+  assertEquals(
+    pathHasPrefix("/accounts/{account_id}/registrar", `${prefix}/`),
+    true,
+  );
+});
+
+Deno.test("service_grouper: excludePaths match whole path segments only", () => {
+  const service: ServiceConfig = {
+    name: "workers-scripts",
+    description: "Workers",
+    pathPrefixes: ["/accounts/{account_id}/workers"],
+    excludePaths: ["/accounts/{account_id}/workers/durable_objects"],
+    scope: "account",
+    labels: ["workers"],
+  };
+  const spec = makeMinimalSpec({
+    "/accounts/{account_id}/workers/durable_objects/namespaces": getOp("do"),
+    "/accounts/{account_id}/workers/durable_objects_x": getOp("sibling"),
+  });
+
+  const groups = groupOperations(spec, [service]);
+  assertEquals(groups[0].operations.map((o) => o.operationId), ["sibling"]);
+});
+
+Deno.test("unwrapEnvelopeBody: a response envelope used as a body becomes its result", () => {
+  const spec = makeMinimalSpec({});
+  const result = {
+    type: "object",
+    properties: { logpush: { type: "boolean" } },
+  };
+  const envelope = {
+    type: "object",
+    properties: {
+      errors: { type: "array" },
+      messages: { type: "array" },
+      success: { type: "boolean" },
+      result,
+    },
+  };
+  assertEquals(unwrapEnvelopeBody(spec, envelope), result);
+});
+
+Deno.test("unwrapEnvelopeBody: a body with some envelope-named fields is kept", () => {
+  const spec = makeMinimalSpec({});
+  const body = {
+    type: "object",
+    properties: { result: { type: "string" }, success: { type: "boolean" } },
+  };
+  assertEquals(unwrapEnvelopeBody(spec, body), body);
+});
+
+function getOp(operationId: string) {
+  return {
+    get: {
+      operationId,
+      summary: operationId,
+      tags: ["Registrar"],
+      responses: {
+        "200": {
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+      },
+    },
+  };
+}
+
+Deno.test("service_grouper: a prefix does not claim a sibling segment", () => {
+  const service: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    scope: "account",
+    labels: ["registrar"],
+  };
+  const spec = makeMinimalSpec({
+    "/accounts/{account_id}/registrar-sandbox/extensions": getOp("sandbox"),
+    "/accounts/{account_id}/registrar/extensions": getOp("live"),
+  });
+
+  const groups = groupOperations(spec, [service]);
+  assertEquals(groups[0].operations.map((o) => o.operationId), ["live"]);
+});
+
+Deno.test("service_grouper: variantPathPrefixes join the service", () => {
+  const service: ServiceConfig = {
+    name: "registrar",
+    description: "Registrar",
+    pathPrefixes: ["/accounts/{account_id}/registrar"],
+    variantPathPrefixes: ["/accounts/{account_id}/registrar-sandbox"],
+    scope: "account",
+    labels: ["registrar"],
+  };
+  const spec = makeMinimalSpec({
+    "/accounts/{account_id}/registrar-sandbox/extensions": getOp("sandbox"),
+    "/accounts/{account_id}/registrar/extensions": getOp("live"),
+  });
+
+  const groups = groupOperations(spec, [service]);
+  assertEquals(groups[0].operations.map((o) => o.operationId), [
+    "sandbox",
+    "live",
+  ]);
 });
 
 Deno.test("service_grouper: skips deprecated operations", () => {
@@ -652,4 +778,98 @@ Deno.test("service_grouper: keeps endpoint with $ref requestBody pointing to JSO
   // The resolved requestBody schema should have been extracted
   assertEquals(op.requestBody?.properties?.enabled?.type, "boolean");
   assertEquals(op.requestBody?.properties?.cors?.type, "string");
+});
+
+Deno.test("anyOfBodyAsOneOf: an anyOf-only body becomes a oneOf union", () => {
+  const a = { type: "object", properties: { x: { type: "string" } } };
+  const b = { type: "object", properties: { y: { type: "string" } } };
+  assertEquals(anyOfBodyAsOneOf({ anyOf: [a, b] }), { oneOf: [a, b] });
+  // A body with its own properties is left alone.
+  const withProps = { anyOf: [a], properties: { z: { type: "string" } } };
+  assertEquals(anyOfBodyAsOneOf(withProps), withProps);
+});
+
+Deno.test("markFieldlessSecretBodies: a field-less body beside a secret-taking sibling is marked whole", () => {
+  const op = (
+    httpMethod: string,
+    path: string,
+    extra: Partial<GroupedOperation>,
+  ): GroupedOperation => ({
+    httpMethod,
+    path,
+    operationId: `${httpMethod}${path}`,
+    summary: "",
+    description: "",
+    pathParams: [],
+    queryParams: [],
+    isCollection: false,
+    usesCursorPagination: false,
+    deprecated: false,
+    tags: [],
+    hasSuccessResponseBody: true,
+    ...extra,
+  });
+  const base = "/accounts/{account_id}/magic/ipsec_tunnels";
+  const many = op("put", base, { requestBody: { type: "object" } });
+  const other = op("put", "/accounts/{account_id}/magic/gre_tunnels", {
+    requestBody: { type: "object" },
+  });
+  const group = {
+    config: SERVICES[0],
+    operations: [
+      op("post", base, {
+        inputSecrets: ["psk"],
+        requestBody: { type: "object", properties: { psk: {} } },
+      }),
+      op("put", `${base}/{ipsec_tunnel_id}`, {
+        inputSecrets: ["psk"],
+        requestBody: { type: "object", properties: { psk: {} } },
+      }),
+      // A query-parameter secret on a bodiless sibling says nothing about it.
+      op("get", "/accounts/{account_id}/magic/gre_tunnels", {
+        inputSecrets: ["token"],
+        queryParams: [{ name: "token", in: "query" }],
+      }),
+      many,
+      other,
+    ],
+  };
+  markFieldlessSecretBodies(group);
+  assertEquals(many.requestBody!["x-swamp-sensitive"], true);
+  assertEquals(many.inputSecrets, ["psk"]);
+  assertEquals(many.inputSecretArgs, { body: ["psk"] });
+  // No sibling of the GRE path takes a secret.
+  assertEquals(other.requestBody!["x-swamp-sensitive"], undefined);
+});
+
+Deno.test("readOnlyIds: a read-only id behind $ref or allOf is marked; a chosen one is not", () => {
+  const spec = makeMinimalSpec({});
+  spec.components = {
+    schemas: {
+      ident: { type: "string", readOnly: true },
+      name: { type: "string" },
+    },
+  };
+  const viaRef = readOnlyIds(spec, {
+    type: "object",
+    properties: { id: { $ref: "#/components/schemas/ident" } },
+  });
+  assertEquals(viaRef.properties!.id.readOnly, true);
+  const viaAllOf = readOnlyIds(spec, {
+    type: "object",
+    properties: {
+      id: {
+        allOf: [{ $ref: "#/components/schemas/name" }, {
+          readOnly: true,
+          type: "string",
+        }],
+      },
+    },
+  });
+  assertEquals(viaAllOf.properties!.id.readOnly, true);
+  const chosen = readOnlyIds(spec, {
+    type: "object",
+    properties: { id: { $ref: "#/components/schemas/name" } },
+  });
+  assertEquals(chosen.properties!.id.readOnly, undefined);
 });
