@@ -57,6 +57,12 @@ swamp model create @webframp/cloudflare/queues cf-queues \
 | `queues_purge_get`              | Get Queue Purge Status             |
 | `create_queues_purge`           | Purge Queue                        |
 
+## Secrets
+
+`create_consumer`, `update_consumer` also send keys their arguments do not
+declare, as given. Swamp cannot redact such a key, so it is recorded in run
+history in plain text: never put a secret in one.
+
 ## Development
 
 ```bash

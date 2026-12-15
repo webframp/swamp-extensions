@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Fixed:** `create_hyperdrive` sent an `integration` body
 (`{provider, database_id, ...}`) with `integration` emptied to `{}`, so a

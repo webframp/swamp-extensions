@@ -64,6 +64,11 @@ swamp model create @webframp/cloudflare/registrar cf-registrar \
 Pass every secret input as a `${{ vault.get("<vault>", "<KEY>") }}` expression,
 never as a literal value. Swamp then redacts it from logs and run records.
 
+`create`, `registrar_domain_transfer_in_create`,
+`sandbox_registrar_domain_registration_create` also send keys their arguments do
+not declare, as given. Swamp cannot redact such a key, so it is recorded in run
+history in plain text: never put a secret in one.
+
 | Method                                             | Secret inputs | Stored in a vault | Removed before storing |
 | -------------------------------------------------- | ------------- | ----------------- | ---------------------- |
 | `create_registrar_domain_discovery_transfer_check` | `auth_code`   | —                 | —                      |

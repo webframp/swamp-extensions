@@ -277,11 +277,11 @@ Deno.test("type_mapper: x-swamp-loose objects keep unknown keys", () => {
   assertEquals(out.includes("}).passthrough().nullable().optional()"), true);
 });
 
-Deno.test("type_mapper: openEmptyObjects keeps the keys of a free-form object", () => {
+Deno.test("type_mapper: keepAcceptedKeys keeps the keys of a free-form object", () => {
   const free: SchemaObject = { type: "object" };
   assertEquals(schemaToZod(free), "z.object({})");
   assertEquals(
-    schemaToZod(free, { openEmptyObjects: true }),
+    schemaToZod(free, { keepAcceptedKeys: true }),
     "z.object({}).passthrough()",
   );
 });
@@ -308,11 +308,26 @@ Deno.test("type_mapper: an overlapping argument union keeps every key and adds n
       },
     ],
   };
-  const out = schemaToZod(union, { openEmptyObjects: true });
+  const out = schemaToZod(union, { keepAcceptedKeys: true });
   assertEquals(out.includes(".default("), false);
   // Both variants and the nested object keep unknown keys.
   assertEquals(out.split(".passthrough()").length - 1, 3);
   // Outside argument mode the union is emitted as before.
   assertEquals(schemaToZod(union).includes(".default(20)"), true);
   assertEquals(schemaToZod(union).includes(".passthrough()"), false);
+});
+
+Deno.test("type_mapper: keepAcceptedKeys keeps the extra keys of an object that accepts them", () => {
+  const message: SchemaObject = {
+    type: "object",
+    properties: { role: { type: "string" } },
+    additionalProperties: true,
+  };
+  assertEquals(
+    schemaToZod(message, { keepAcceptedKeys: true }).endsWith(
+      "}).passthrough()",
+    ),
+    true,
+  );
+  assertEquals(schemaToZod(message).includes("passthrough"), false);
 });

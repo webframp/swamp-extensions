@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Fixed:** `aig_billing_set_topup_config` always sent an empty body, because
 Cloudflare declares its body as a choice of two shapes the generator turned into
@@ -23,4 +23,10 @@ given.
 **Fixed:** `create_ai_search_namespace_instance_chat_completion` and
 `create_ai_search_namespace_multi_instance_chat_completion` dropped every
 argument the spec does not list but the API accepts, such as `temperature` and
-`max_tokens`. They now send them.
+`max_tokens`. They now send them, and so do the four AI Search chat and search
+methods for undeclared keys inside each of `messages` (such as a message's
+`name`) and inside `metadata` on `create_instance` and `update_instance`.
+
+**Fixed:** `create_gateway` and `create_instance` dropped the `id` you choose
+for the new gateway or AI Search instance, so Cloudflare rejected the request.
+They now take `id` as a required argument.

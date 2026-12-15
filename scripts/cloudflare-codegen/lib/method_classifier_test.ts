@@ -1292,3 +1292,33 @@ Deno.test("generateModelSource: a free-form body is taken and sent as `body`", (
   assertStringIncludes(src, "body: z.record(z.string(), z.object({");
   assertStringIncludes(src, "args.body");
 });
+
+Deno.test("generateModelSource: a caller-chosen body id is declared; a read-only one is not", () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/variants",
+    operationId: "variants-create",
+    requestBody: {
+      type: "object",
+      properties: { id: { type: "string" }, options: { type: "object" } },
+      required: ["id"],
+    },
+  });
+  let group = makeGroup(op);
+  let src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(/\n\s+id: z\.string\(\),/.test(src), true);
+
+  const readOnly = makeOp({
+    ...op,
+    requestBody: {
+      type: "object",
+      properties: {
+        id: { type: "string", readOnly: true },
+        name: { type: "string" },
+      },
+    },
+  });
+  group = makeGroup(readOnly);
+  src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(/\n\s+id: z\.string\(\)/.test(src), false);
+});

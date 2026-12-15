@@ -507,16 +507,23 @@ function trimToKey(path: SensitivePath): SensitivePath {
 export function markOpaqueInputSecrets(
   spec: OpenAPISpec,
   schema: SchemaObject | undefined,
-  onMark?: (name: string, secrets: string[]) => void,
+  onMark?: (path: string[], secrets: string[]) => void,
   depth = 0,
+  path: string[] = [],
 ): SchemaObject | undefined {
   if (!schema || depth > MAX_DEPTH || schema.$ref) return schema;
   let changed = false;
   // Only a named property can carry the mark: the type mapper marks fields,
   // not array items, map values or union members. Those are searched for
   // opaque properties deeper down, but never marked themselves.
-  const descend = (node: SchemaObject): SchemaObject => {
-    const next = markOpaqueInputSecrets(spec, node, onMark, depth + 1)!;
+  const descend = (node: SchemaObject, key?: string): SchemaObject => {
+    const next = markOpaqueInputSecrets(
+      spec,
+      node,
+      onMark,
+      depth + 1,
+      key === undefined ? path : [...path, key],
+    )!;
     if (next !== node) changed = true;
     return next;
   };
@@ -531,10 +538,10 @@ export function markOpaqueInputSecrets(
       }, [{ k: "_" }]);
       if (!found) return node;
       changed = true;
-      onMark?.(name, [...secrets].sort());
+      onMark?.([...path, name], [...secrets].sort());
       return { ...node, "x-swamp-sensitive": true };
     }
-    return descend(node);
+    return descend(node, name);
   };
   const result: SchemaObject = { ...schema };
   if (schema.properties) {
@@ -543,8 +550,8 @@ export function markOpaqueInputSecrets(
     );
   }
   if (schema.items) result.items = descend(schema.items);
-  if (schema.oneOf) result.oneOf = schema.oneOf.map(descend);
-  if (schema.anyOf) result.anyOf = schema.anyOf.map(descend);
+  if (schema.oneOf) result.oneOf = schema.oneOf.map((v) => descend(v));
+  if (schema.anyOf) result.anyOf = schema.anyOf.map((v) => descend(v));
   if (
     schema.additionalProperties &&
     typeof schema.additionalProperties === "object"

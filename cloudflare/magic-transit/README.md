@@ -200,6 +200,11 @@ those names as a read.
 Swamp cannot move a secret that sits inside a list, map or union into a vault,
 so the method deletes those before it stores the result.
 
+`create_magic_account_apps_add_app`, `update_app`, `patch_app`,
+`update_multiple_interconnects`, `update_multiple_gre_tunnels` also send keys
+their arguments do not declare, as given. Swamp cannot redact such a key, so it
+is recorded in run history in plain text: never put a secret in one.
+
 | Method                                                              | Secret inputs  | Stored in a vault | Removed before storing            |
 | ------------------------------------------------------------------- | -------------- | ----------------- | --------------------------------- |
 | `create_ipsec_tunnels`                                              | `psk`          | —                 | —                                 |

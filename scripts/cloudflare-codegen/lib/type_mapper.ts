@@ -48,11 +48,12 @@ export interface TypeMapperOptions {
    */
   sensitiveHint?: string;
   /**
-   * Keep every key of an object the schema declares no properties for (a
-   * free-form `{ type: object }`), instead of stripping them all. Used for
-   * arguments, where the value is sent to the API as given.
+   * Keep the undeclared keys of every object that accepts them: a free-form
+   * `{ type: object }` with no properties, and an object whose
+   * `additionalProperties` allows more than it declares. Used for arguments,
+   * where the value is sent to the API as given.
    */
-  openEmptyObjects?: boolean;
+  keepAcceptedKeys?: boolean;
   /**
    * Make every object, at every depth, keep the keys it does not declare, and
    * drop declared defaults. Used for the variants of a union body, where
@@ -71,7 +72,7 @@ const DEFAULT_OPTIONS: ResolvedOptions = {
   indent: 2,
   maxDepth: 8,
   lenient: false,
-  openEmptyObjects: false,
+  keepAcceptedKeys: false,
   openObjects: false,
 };
 
@@ -118,7 +119,7 @@ function schemaToZodInner(
     }
     // An argument union whose variants overlap keeps every key, at any depth,
     // and adds no defaults; see unionStripsVariants.
-    const memberOpts = opts.openEmptyObjects && unionStripsVariants(variants)
+    const memberOpts = opts.keepAcceptedKeys && unionStripsVariants(variants)
       ? { ...opts, openObjects: true }
       : opts;
     const members = variants.map((v) => schemaToZod(v, memberOpts, depth + 1));
@@ -233,7 +234,7 @@ function objectToZod(
     // resolved this deep, so its fields are unknown here. A bare z.object({})
     // would strip every key the caller passes, such as a registration's
     // `contacts`; keep them instead.
-    return schema.allOf || opts.openEmptyObjects || opts.openObjects
+    return schema.allOf || opts.keepAcceptedKeys || opts.openObjects
       ? "z.object({}).passthrough()"
       : "z.object({})";
   }
@@ -281,14 +282,15 @@ function objectToZod(
   }
 
   if (fields.length === 0) {
-    return opts.openEmptyObjects || opts.openObjects
+    return opts.keepAcceptedKeys || opts.openObjects
       ? "z.object({}).passthrough()"
       : "z.object({})";
   }
 
   // Skeleton objects (sensitivity.ts) declare only the path to a secret and
   // must keep every other key of the real value.
-  const loose = schema["x-swamp-loose"] || opts.openObjects
+  const loose = schema["x-swamp-loose"] || opts.openObjects ||
+      (opts.keepAcceptedKeys && schema.additionalProperties)
     ? ".passthrough()"
     : "";
   return `z.object({\n${fields.join("\n")}\n${closingIndent}})${loose}`;

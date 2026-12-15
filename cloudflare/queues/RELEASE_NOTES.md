@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Added:** `queues_purge_get` reads a queue's purge status
 (`GET /accounts/{account_id}/queues/{queue_id}/purge`). The generator used to

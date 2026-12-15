@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Added:** Eight Magic Connector endpoints that had no method:
 `mconn_connector_interrupts_list`, `mconn_connector_interrupts_create`,

@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Fixed:** `patch_discovered_operations` always sent `PATCH {}`, because
 Cloudflare declares its body as a map of operation IDs without fixed fields. It

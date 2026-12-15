@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Added:** `d1_undelete_database` restores a deleted database
 (`POST /accounts/{account_id}/d1/database/{database_id}/undelete`). The

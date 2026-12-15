@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Added:** Eight endpoints that had no method:
 `access_applications_patch_update_access_application_settings` (PATCH an
@@ -39,3 +39,7 @@ Cloudflare enforces them. `update_user` sends each operation's `value` as given;
 before, an object value arrived empty. `create_user` and
 `update_access_user_populations_replace_user` now send attributes the spec does
 not list, such as SCIM extension attributes; before, they were dropped.
+
+**Fixed:** `create_portals` and `create_servers` dropped the `id` you choose for
+the new MCP portal or server, so Cloudflare rejected the request. They now take
+`id` as a required argument.

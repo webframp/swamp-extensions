@@ -64,12 +64,17 @@ export interface GroupedOperation {
    */
   inputSecrets?: string[];
   /**
-   * Arguments marked sensitive as a whole because the secrets they hold
-   * cannot be marked one by one, each with the names of those secrets
-   * (`origin` holds `password`). The README tells the caller to pass the
-   * argument itself from a vault.
+   * Values marked sensitive as a whole because the secrets they hold cannot
+   * be marked one by one, keyed by their argument path (`origin`, or
+   * `body.origin` inside a `body` argument), each with the names of those
+   * secrets. The README tells the caller to pass that value from a vault.
    */
   inputSecretArgs?: Record<string, string[]>;
+  /**
+   * The secret names the README lists on their own: those not inside a value
+   * marked whole. Defaults to inputSecrets.
+   */
+  inputSecretsOutsideArgs?: string[];
   /** Whether the spec marks the request body as required. */
   requestBodyRequired?: boolean;
   /**
@@ -150,6 +155,36 @@ export function groupOperations(
 }
 
 /**
+ * Copy `readOnly` onto a body's `id` (and each union variant's) when it is a
+ * `$ref` to a read-only identifier, so the arguments schema can tell a
+ * server-assigned id, which it leaves out, from one the caller chooses.
+ *
+ * Exported for direct unit testing.
+ */
+export function readOnlyIds(
+  spec: OpenAPISpec,
+  body: SchemaObject,
+): SchemaObject {
+  const fix = (s: SchemaObject): SchemaObject => {
+    const id = s.properties?.id;
+    if (!id?.$ref || id.readOnly) return s;
+    let target: SchemaObject;
+    try {
+      target = resolveRef(spec, id.$ref);
+    } catch {
+      return s;
+    }
+    if (!target.readOnly) return s;
+    return {
+      ...s,
+      properties: { ...s.properties, id: { ...id, readOnly: true } },
+    };
+  };
+  const out = fix(body);
+  return out.oneOf ? { ...out, oneOf: out.oneOf.map(fix) } : out;
+}
+
+/**
  * True when the request body is sent whole from a `body` argument: a union of
  * shapes, or an object that declares no fields of its own but accepts some (a
  * free-form object or a map). Spreading such a body's fields into arguments
@@ -177,6 +212,20 @@ export function sendsWholeBody(body: SchemaObject | undefined): boolean {
  * Exported for direct unit testing.
  */
 export function markFieldlessSecretBodies(group: ServiceGroup): void {
+  // The secrets each operation's own request body takes, read before any body
+  // is marked so the result does not depend on the order of operations. Query
+  // parameter secrets and bodiless requests (a GET) say nothing about a body.
+  const bodySecrets = new Map(
+    group.operations.map((o) => {
+      const query = new Set(o.queryParams.map((p) => p.name));
+      return [
+        o,
+        o.requestBody
+          ? (o.inputSecrets ?? []).filter((n) => !query.has(n))
+          : [],
+      ];
+    }),
+  );
   for (const op of group.operations) {
     const body = op.requestBody;
     if (!body || body.oneOf || !sendsWholeBody(body)) continue;
@@ -192,7 +241,7 @@ export function markFieldlessSecretBodies(group: ServiceGroup): void {
     for (const sibling of group.operations) {
       if (sibling === op) continue;
       if (sibling.path !== op.path && !isItem(sibling.path)) continue;
-      for (const s of sibling.inputSecrets ?? []) secrets.add(s);
+      for (const s of bodySecrets.get(sibling) ?? []) secrets.add(s);
     }
     if (secrets.size === 0) continue;
     const names = [...secrets].sort();
@@ -200,6 +249,8 @@ export function markFieldlessSecretBodies(group: ServiceGroup): void {
     op.inputSecrets = [...new Set([...(op.inputSecrets ?? []), ...names])]
       .sort();
     op.inputSecretArgs = { ...op.inputSecretArgs, body: names };
+    op.inputSecretsOutsideArgs = (op.inputSecretsOutsideArgs ??
+      op.inputSecrets).filter((n) => !secrets.has(n));
   }
 }
 
@@ -362,8 +413,11 @@ function extractOperation(
   if (operation.requestBody?.content) {
     const jsonContent = operation.requestBody.content["application/json"];
     if (jsonContent?.schema) {
-      requestBody = anyOfBodyAsOneOf(
-        unwrapEnvelopeBody(spec, resolveSchema(spec, jsonContent.schema)),
+      requestBody = readOnlyIds(
+        spec,
+        anyOfBodyAsOneOf(
+          unwrapEnvelopeBody(spec, resolveSchema(spec, jsonContent.schema)),
+        ),
       );
     }
   }
@@ -387,11 +441,24 @@ function extractOperation(
   // lists them, and the instance-name hash leaves out only those leaves.
   const inputSecrets = collectInputSecretNames(spec, requestBody, queryParams);
   const inputSecretArgs: Record<string, string[]> = {};
-  requestBody = markOpaqueInputSecrets(spec, requestBody, (name, secrets) => {
-    inputSecretArgs[name] = [
-      ...new Set([...(inputSecretArgs[name] ?? []), ...secrets]),
+  const argRoot = sendsWholeBody(requestBody) ? ["body"] : [];
+  const marked = markOpaqueInputSecrets(spec, requestBody, (at, secrets) => {
+    const key = [...argRoot, ...at].join(".");
+    inputSecretArgs[key] = [
+      ...new Set([...(inputSecretArgs[key] ?? []), ...secrets]),
     ].sort();
   });
+  // Walked again once marked: a marked value hides its own secrets, so what
+  // remains are the secrets outside every such value.
+  const markedKeys = new Set(
+    Object.keys(inputSecretArgs).map((k) => k.split(".").pop()!),
+  );
+  const outside = marked === requestBody
+    ? undefined
+    : collectInputSecretNames(spec, marked, queryParams).filter((n) =>
+      !markedKeys.has(n)
+    );
+  requestBody = marked;
   if (
     requestBody && typeof requestBody.additionalProperties === "object" &&
     requestBody.additionalProperties.$ref
@@ -424,6 +491,7 @@ function extractOperation(
     tags: operation.tags ?? [],
     inputSecrets,
     ...(Object.keys(inputSecretArgs).length > 0 ? { inputSecretArgs } : {}),
+    ...(outside ? { inputSecretsOutsideArgs: outside } : {}),
     ...(operation.requestBody?.required ? { requestBodyRequired: true } : {}),
     responseSecrets: prepared.secrets,
   };

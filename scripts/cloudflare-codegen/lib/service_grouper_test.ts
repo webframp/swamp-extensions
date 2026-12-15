@@ -816,8 +816,19 @@ Deno.test("markFieldlessSecretBodies: a field-less body beside a secret-taking s
   const group = {
     config: SERVICES[0],
     operations: [
-      op("post", base, { inputSecrets: ["psk"] }),
-      op("put", `${base}/{ipsec_tunnel_id}`, { inputSecrets: ["psk"] }),
+      op("post", base, {
+        inputSecrets: ["psk"],
+        requestBody: { type: "object", properties: { psk: {} } },
+      }),
+      op("put", `${base}/{ipsec_tunnel_id}`, {
+        inputSecrets: ["psk"],
+        requestBody: { type: "object", properties: { psk: {} } },
+      }),
+      // A query-parameter secret on a bodiless sibling says nothing about it.
+      op("get", "/accounts/{account_id}/magic/gre_tunnels", {
+        inputSecrets: ["token"],
+        queryParams: [{ name: "token", in: "query" }],
+      }),
       many,
       other,
     ],

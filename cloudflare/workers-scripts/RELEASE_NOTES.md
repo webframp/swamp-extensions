@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Added:** `worker_script_get_settings`
 (`GET /workers/scripts/{script_name}/settings`), and

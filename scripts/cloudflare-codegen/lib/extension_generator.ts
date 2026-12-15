@@ -18,6 +18,7 @@ import type { ServiceConfig } from "../config.ts";
 import { OUTPUT_BASE, SWAMP_TESTING_VERSION } from "../config.ts";
 import { type ClassifiedMethod, planSecrets } from "./method_classifier.ts";
 import { formatPath } from "./sensitivity.ts";
+import type { SchemaObject } from "./schema_fetcher.ts";
 
 /** Generate manifest.yaml content */
 export function generateManifest(
@@ -145,21 +146,21 @@ Apache-2.0 — see [LICENSE.md](LICENSE.md).
  */
 export function generateSecretsSection(methods: ClassifiedMethod[]): string {
   const plan = planSecrets(methods);
+  const code = (name: string) =>
+    `\`${name.replace(/`/g, "").replace(/\|/g, "\\|")}\``;
   const cell = (items: string[]) =>
-    items.length > 0 ? items.map((i) => `\`${i}\``).join(", ") : "—";
+    items.length > 0 ? items.map(code).join(", ") : "—";
   // An argument redacted whole is the one to pass from a vault; name it, with
   // the secrets it holds.
   const inputsCell = (
-    entry: { inputs: string[]; inputArgs: Record<string, string[]> },
+    entry: { inputArgs: Record<string, string[]>; inputsOutside: string[] },
   ) => {
-    const held = new Set(Object.values(entry.inputArgs).flat());
     const parts = Object.entries(entry.inputArgs)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([arg, secrets]) =>
-        secrets.length > 0 ? `\`${arg}\` (${cell(secrets)})` : `\`${arg}\``
+        secrets.length > 0 ? `${code(arg)} (${cell(secrets)})` : code(arg)
       );
-    const loose = entry.inputs.filter((i) => !held.has(i));
-    if (loose.length > 0) parts.push(cell(loose));
+    if (entry.inputsOutside.length > 0) parts.push(cell(entry.inputsOutside));
     return parts.length > 0 ? parts.join(", ") : "—";
   };
   const rows: string[] = [];
@@ -178,7 +179,11 @@ export function generateSecretsSection(methods: ClassifiedMethod[]): string {
       } |`,
     );
   }
-  if (rows.length === 0) return "";
+  const open = methods.filter((m) =>
+    keepsUndeclaredKeys(m.operation.requestBody)
+  )
+    .map((m) => m.name);
+  if (rows.length === 0 && open.length === 0) return "";
 
   const entries = [...plan.methods.values()];
   const paragraphs: string[] = [];
@@ -202,15 +207,51 @@ vault, so the method deletes those before it stores the result.`,
     );
   }
 
-  return `
-## Secrets
+  if (open.length > 0) {
+    paragraphs.push(
+      `${cell(open)} also send keys their arguments do not declare, as given.
+Swamp cannot redact such a key, so it is recorded in run history in plain text:
+never put a secret in one.`,
+    );
+  }
 
-${paragraphs.join("\n\n")}
-
+  const table = rows.length === 0 ? "" : `
 | Method | Secret inputs | Stored in a vault | Removed before storing |
 |--------|---------------|-------------------|------------------------|
 ${rows.join("\n")}
 `;
+  return `
+## Secrets
+
+${paragraphs.join("\n\n")}
+${table}`;
+}
+
+/**
+ * True when a request body, at any depth, has an object that keeps keys it
+ * does not declare (a free-form object or one with `additionalProperties`),
+ * outside any value already redacted whole.
+ *
+ * Exported for direct unit testing.
+ */
+export function keepsUndeclaredKeys(
+  schema: SchemaObject | undefined,
+  depth = 0,
+): boolean {
+  if (!schema || depth > 8 || schema["x-swamp-sensitive"]) return false;
+  if (schema.enum || schema.$ref) return false;
+  const props = Object.keys(schema.properties ?? {});
+  if (schema.additionalProperties) return true;
+  if (
+    schema.type === "object" && props.length === 0 &&
+    schema.additionalProperties !== false
+  ) return true;
+  return [
+    ...Object.values(schema.properties ?? {}),
+    ...(schema.items ? [schema.items] : []),
+    ...(schema.oneOf ?? []),
+    ...(schema.anyOf ?? []),
+  ].some((s) => keepsUndeclaredKeys(s, depth + 1));
 }
 
 /**

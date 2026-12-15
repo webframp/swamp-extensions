@@ -35,7 +35,7 @@ const ARG_ZOD_OPTIONS: TypeMapperOptions = {
   indent: 2,
   isSensitive: isSensitiveArgField,
   sensitiveHint: SECRET_ARG_HINT,
-  openEmptyObjects: true,
+  keepAcceptedKeys: true,
 };
 
 /** Type-mapper options for resource schemas: mark secrets for the vault. */
@@ -74,6 +74,8 @@ export interface MethodSecretPlan {
    * GroupedOperation.inputSecretArgs.
    */
   inputArgs: Record<string, string[]>;
+  /** Secret inputs that sit outside every value in inputArgs. */
+  inputsOutside: string[];
 }
 
 export interface SecretPlan {
@@ -155,6 +157,8 @@ export function planSecrets(methods: ClassifiedMethod[]): SecretPlan {
       dropRoot: false,
       inputs: method.operation.inputSecrets ?? [],
       inputArgs: method.operation.inputSecretArgs ?? {},
+      inputsOutside: method.operation.inputSecretsOutsideArgs ??
+        method.operation.inputSecrets ?? [],
     });
     if (!methodWritesResource(method)) continue;
     const r = resourceNameOf(method);
@@ -918,9 +922,13 @@ function generateArgsSchema(op: GroupedOperation): string {
     // it declares no fields to make required.
     const reqBody = op.requestBody!;
     let zod = schemaToZod(reqBody, ARG_ZOD_OPTIONS, 2);
-    const needs = reqBody.properties ? [] : reqBody.required ?? [];
+    const needs = Object.keys(reqBody.properties ?? {}).length > 0
+      ? []
+      : reqBody.required ?? [];
     if (needs.length > 0) {
-      zod += `.refine((b) => ${JSON.stringify(needs)}.every((k) => k in b), {
+      zod += `.refine((b) =>
+      typeof b === "object" && b !== null &&
+      ${JSON.stringify(needs)}.every((k) => k in b), {
       message: "body requires ${needs.map(escapeStr).join(", ")}",
     })`;
     }
@@ -937,8 +945,10 @@ function generateArgsSchema(op: GroupedOperation): string {
   } else if (op.requestBody?.properties) {
     const required = new Set(op.requestBody.required ?? []);
     for (const [name, prop] of Object.entries(op.requestBody.properties)) {
-      // Skip id fields in request bodies
-      if (name === "id") continue;
+      // A server-assigned id is not the caller's to send. One the caller
+      // chooses (a gateway's or a variant's name) is declared like any other
+      // field; a path parameter of the same name already took its place.
+      if (name === "id" && prop.readOnly) continue;
       const fieldName = sanitizeFieldName(name);
       if (seenFields.has(fieldName)) continue;
       seenFields.add(fieldName);
@@ -955,10 +965,6 @@ function generateArgsSchema(op: GroupedOperation): string {
     }
   }
 
-  if (fields.length === 0) {
-    return "z.object({})";
-  }
-
   // A body that declares fields and also accepts others (`properties` with
   // `additionalProperties`) is built from every argument but the path and
   // query ones, so the extra keys must survive parsing to reach it.
@@ -967,6 +973,11 @@ function generateArgsSchema(op: GroupedOperation): string {
       op.requestBody.additionalProperties
     ? ".passthrough()"
     : "";
+
+  if (fields.length === 0) {
+    return `z.object({})${open}`;
+  }
+
   return `z.object({\n${fields.join("\n")}\n    })${open}`;
 }
 

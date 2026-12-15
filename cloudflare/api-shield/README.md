@@ -66,6 +66,12 @@ swamp model create @webframp/cloudflare/api-shield cf-api-shield \
 | `delete_labels_from_operation`                                                            | Remove labels from a web or API operation           |
 | `get_api_shield_endpoint_management_retrieve_operations_and_features_as_open_api_schemas` | Export web and API operations as OpenAPI schemas    |
 
+## Secrets
+
+`patch_discovered_operations` also send keys their arguments do not declare, as
+given. Swamp cannot redact such a key, so it is recorded in run history in plain
+text: never put a secret in one.
+
 ## Development
 
 ```bash

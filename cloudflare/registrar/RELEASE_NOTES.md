@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Fixed:** `list`, `get`, `create`, `update`, `get_status` and
 `get_update_status` called Cloudflare's Registrar sandbox

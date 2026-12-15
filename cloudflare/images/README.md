@@ -72,6 +72,11 @@ swamp model create @webframp/cloudflare/images cf-images \
 Pass every secret input as a `${{ vault.get("<vault>", "<KEY>") }}` expression,
 never as a literal value. Swamp then redacts it from logs and run records.
 
+`update_image`, `create_source`,
+`create_cloudflare_images_sourcingkit_precheck_source_connectivity` also send
+keys their arguments do not declare, as given. Swamp cannot redact such a key,
+so it is recorded in run history in plain text: never put a secret in one.
+
 | Method                                                              | Secret inputs | Stored in a vault | Removed before storing |
 | ------------------------------------------------------------------- | ------------- | ----------------- | ---------------------- |
 | `create_source`                                                     | `secret`      | —                 | —                      |

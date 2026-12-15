@@ -1,4 +1,4 @@
-## 2026.12.14.1
+## 2026.12.15.1
 
 **Added:** Gateway lists can now be created, replaced, patched and deleted:
 `zero_trust_lists_create_zero_trust_list`,
