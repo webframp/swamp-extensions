@@ -169,7 +169,7 @@ refuses to run any of its methods, reads included, until a vault exists
 Swamp cannot move a secret that sits inside a list, map or union into a vault,
 so the method deletes those before it stores the result.
 
-`create_gateway`, `patch_gateway_log`,
+`aig_billing_set_topup_config`, `create_gateway`, `patch_gateway_log`,
 `create_aig_config_post_gateway_dynamic_route`,
 `create_aig_config_post_gateway_dynamic_route_version`, `update_gateway`,
 `create_instance`, `update_instance`,
@@ -177,9 +177,9 @@ so the method deletes those before it stores the result.
 `create_ai_search_namespace_instance_search`,
 `create_ai_search_namespace_multi_instance_chat_completion`,
 `create_ai_search_namespace_multi_instance_search`,
-`create_workers_ai_post_run_generic`, `workers_ai_post_run_model` also send keys
-their arguments do not declare, as given. Swamp cannot redact such a key, so it
-is recorded in run history in plain text: never put a secret in one.
+`create_workers_ai_post_run_generic` and `workers_ai_post_run_model` also send
+keys their arguments do not declare, as given. Swamp cannot redact such a key,
+so it is recorded in run history in plain text: never put a secret in one.
 
 | Method                                  | Secret inputs | Stored in a vault | Removed before storing |
 | --------------------------------------- | ------------- | ----------------- | ---------------------- |

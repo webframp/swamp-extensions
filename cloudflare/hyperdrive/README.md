@@ -59,7 +59,7 @@ keeps only a vault reference. Because the model declares such fields, swamp
 refuses to run any of its methods, reads included, until a vault exists
 (`swamp vault create local_encryption cloudflare`).
 
-`create_hyperdrive` also send keys their arguments do not declare, as given.
+`create_hyperdrive` also sends keys its arguments do not declare, as given.
 Swamp cannot redact such a key, so it is recorded in run history in plain text:
 never put a secret in one.
 

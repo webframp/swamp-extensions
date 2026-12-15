@@ -824,6 +824,17 @@ function generateExecuteBody(
   return lines;
 }
 
+/**
+ * True when a method's arguments keep keys they do not declare, which swamp
+ * cannot redact: read from the arguments schema the method is generated
+ * with, so it matches what is actually sent. A body redacted whole does not
+ * count.
+ */
+export function argumentsKeepUndeclaredKeys(op: GroupedOperation): boolean {
+  if (op.requestBody?.["x-swamp-sensitive"]) return false;
+  return /\.passthrough\(\)|z\.record\(/.test(generateArgsSchema(op));
+}
+
 /** Generate the arguments schema for a method */
 function generateArgsSchema(op: GroupedOperation): string {
   const fields: string[] = [];

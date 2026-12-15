@@ -16,9 +16,12 @@
 
 import type { ServiceConfig } from "../config.ts";
 import { OUTPUT_BASE, SWAMP_TESTING_VERSION } from "../config.ts";
-import { type ClassifiedMethod, planSecrets } from "./method_classifier.ts";
+import {
+  argumentsKeepUndeclaredKeys,
+  type ClassifiedMethod,
+  planSecrets,
+} from "./method_classifier.ts";
 import { formatPath } from "./sensitivity.ts";
-import type { SchemaObject } from "./schema_fetcher.ts";
 
 /** Generate manifest.yaml content */
 export function generateManifest(
@@ -179,9 +182,7 @@ export function generateSecretsSection(methods: ClassifiedMethod[]): string {
       } |`,
     );
   }
-  const open = methods.filter((m) =>
-    keepsUndeclaredKeys(m.operation.requestBody)
-  )
+  const open = methods.filter((m) => argumentsKeepUndeclaredKeys(m.operation))
     .map((m) => m.name);
   if (rows.length === 0 && open.length === 0) return "";
 
@@ -209,9 +210,12 @@ vault, so the method deletes those before it stores the result.`,
 
   if (open.length > 0) {
     paragraphs.push(
-      `${cell(open)} also send keys their arguments do not declare, as given.
-Swamp cannot redact such a key, so it is recorded in run history in plain text:
-never put a secret in one.`,
+      `${andList(open.map(code))} also ${
+        open.length === 1
+          ? "sends keys its arguments do"
+          : "send keys their arguments do"
+      } not declare, as given. Swamp cannot redact such a key, so it is recorded
+in run history in plain text: never put a secret in one.`,
     );
   }
 
@@ -225,33 +229,6 @@ ${rows.join("\n")}
 
 ${paragraphs.join("\n\n")}
 ${table}`;
-}
-
-/**
- * True when a request body, at any depth, has an object that keeps keys it
- * does not declare (a free-form object or one with `additionalProperties`),
- * outside any value already redacted whole.
- *
- * Exported for direct unit testing.
- */
-export function keepsUndeclaredKeys(
-  schema: SchemaObject | undefined,
-  depth = 0,
-): boolean {
-  if (!schema || depth > 8 || schema["x-swamp-sensitive"]) return false;
-  if (schema.enum || schema.$ref) return false;
-  const props = Object.keys(schema.properties ?? {});
-  if (schema.additionalProperties) return true;
-  if (
-    schema.type === "object" && props.length === 0 &&
-    schema.additionalProperties !== false
-  ) return true;
-  return [
-    ...Object.values(schema.properties ?? {}),
-    ...(schema.items ? [schema.items] : []),
-    ...(schema.oneOf ?? []),
-    ...(schema.anyOf ?? []),
-  ].some((s) => keepsUndeclaredKeys(s, depth + 1));
 }
 
 /**
@@ -889,4 +866,11 @@ under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 `;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function andList(items: string[]): string {
+  return items.length <= 1
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }

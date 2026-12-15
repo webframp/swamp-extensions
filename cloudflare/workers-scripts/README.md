@@ -81,10 +81,10 @@ keeps only a vault reference. Because the model declares such fields, swamp
 refuses to run any of its methods, reads included, until a vault exists
 (`swamp vault create local_encryption cloudflare`).
 
-`create_assets_upload_session`, `put_script_secret`, `patch_script_secrets_bulk`
-also send keys their arguments do not declare, as given. Swamp cannot redact
-such a key, so it is recorded in run history in plain text: never put a secret
-in one.
+`create_assets_upload_session`, `put_script_secret` and
+`patch_script_secrets_bulk` also send keys their arguments do not declare, as
+given. Swamp cannot redact such a key, so it is recorded in run history in plain
+text: never put a secret in one.
 
 | Method                         | Secret inputs                              | Stored in a vault | Removed before storing |
 | ------------------------------ | ------------------------------------------ | ----------------- | ---------------------- |

@@ -9,6 +9,7 @@ import {
   groupOperations,
   markFieldlessSecretBodies,
   pathHasPrefix,
+  readOnlyIds,
   unwrapEnvelopeBody,
   withTemplatePlaceholders,
 } from "./service_grouper.ts";
@@ -839,4 +840,36 @@ Deno.test("markFieldlessSecretBodies: a field-less body beside a secret-taking s
   assertEquals(many.inputSecretArgs, { body: ["psk"] });
   // No sibling of the GRE path takes a secret.
   assertEquals(other.requestBody!["x-swamp-sensitive"], undefined);
+});
+
+Deno.test("readOnlyIds: a read-only id behind $ref or allOf is marked; a chosen one is not", () => {
+  const spec = makeMinimalSpec({});
+  spec.components = {
+    schemas: {
+      ident: { type: "string", readOnly: true },
+      name: { type: "string" },
+    },
+  };
+  const viaRef = readOnlyIds(spec, {
+    type: "object",
+    properties: { id: { $ref: "#/components/schemas/ident" } },
+  });
+  assertEquals(viaRef.properties!.id.readOnly, true);
+  const viaAllOf = readOnlyIds(spec, {
+    type: "object",
+    properties: {
+      id: {
+        allOf: [{ $ref: "#/components/schemas/name" }, {
+          readOnly: true,
+          type: "string",
+        }],
+      },
+    },
+  });
+  assertEquals(viaAllOf.properties!.id.readOnly, true);
+  const chosen = readOnlyIds(spec, {
+    type: "object",
+    properties: { id: { $ref: "#/components/schemas/name" } },
+  });
+  assertEquals(chosen.properties!.id.readOnly, undefined);
 });

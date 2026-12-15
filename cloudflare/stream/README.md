@@ -99,10 +99,6 @@ refuses to run any of its methods, reads included, until a vault exists
 Swamp cannot move a secret that sits inside a list, map or union into a vault,
 so the method deletes those before it stores the result.
 
-`create_stream_videos_upload_videos_from_a_url`, `create_webhooks` also send
-keys their arguments do not declare, as given. Swamp cannot redact such a key,
-so it is recorded in run history in plain text: never put a secret in one.
-
 | Method                                                    | Secret inputs      | Stored in a vault                                                                                                                                                                            | Removed before storing |
 | --------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | `create_signing_keys`                                     | —                  | `jwk`, `pem`                                                                                                                                                                                 | —                      |

@@ -25,7 +25,8 @@ given.
 argument the spec does not list but the API accepts, such as `temperature` and
 `max_tokens`. They now send them, and so do the four AI Search chat and search
 methods for undeclared keys inside each of `messages` (such as a message's
-`name`) and inside `metadata` on `create_instance` and `update_instance`.
+`name`) and inside `metadata.created_from_emdash_plugin` on `create_instance`
+and `update_instance`.
 
 **Fixed:** `create_gateway` and `create_instance` dropped the `id` you choose
 for the new gateway or AI Search instance, so Cloudflare rejected the request.

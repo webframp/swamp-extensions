@@ -9,7 +9,6 @@ import {
   generateReleaseNotes,
   generateSecretsSection,
   generateSwampYaml,
-  keepsUndeclaredKeys,
 } from "./extension_generator.ts";
 import type { ClassifiedMethod } from "./method_classifier.ts";
 import type { GroupedOperation } from "./service_grouper.ts";
@@ -616,31 +615,4 @@ Deno.test("generateReadme: secret inputs alone do not demand a vault", () => {
   assertEquals(readme.includes("## Secrets"), true);
   assertEquals(readme.includes("refuses to run"), false);
   assertEquals(readme.includes("inside a list, map or union"), false);
-});
-
-Deno.test("keepsUndeclaredKeys: finds an object that accepts keys it does not declare", () => {
-  assertEquals(keepsUndeclaredKeys(undefined), false);
-  assertEquals(
-    keepsUndeclaredKeys({
-      type: "object",
-      properties: { a: { type: "string" } },
-    }),
-    false,
-  );
-  assertEquals(
-    keepsUndeclaredKeys({
-      type: "object",
-      properties: { meta: { type: "object" } },
-    }),
-    true,
-  );
-  assertEquals(
-    keepsUndeclaredKeys({ type: "object", additionalProperties: false }),
-    false,
-  );
-  // A value redacted whole is not reported.
-  assertEquals(
-    keepsUndeclaredKeys({ type: "object", "x-swamp-sensitive": true }),
-    false,
-  );
 });

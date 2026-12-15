@@ -68,7 +68,7 @@ swamp model create @webframp/cloudflare/api-shield cf-api-shield \
 
 ## Secrets
 
-`patch_discovered_operations` also send keys their arguments do not declare, as
+`patch_discovered_operations` also sends keys its arguments do not declare, as
 given. Swamp cannot redact such a key, so it is recorded in run history in plain
 text: never put a secret in one.
 

@@ -155,9 +155,10 @@ export function groupOperations(
 }
 
 /**
- * Copy `readOnly` onto a body's `id` (and each union variant's) when it is a
- * `$ref` to a read-only identifier, so the arguments schema can tell a
- * server-assigned id, which it leaves out, from one the caller chooses.
+ * Copy `readOnly` onto a body's `id` when the schema says so only indirectly:
+ * through a `$ref` to a read-only identifier, or an `allOf` member that is
+ * read-only. The arguments schema can then tell a server-assigned id, which
+ * it leaves out, from one the caller chooses.
  *
  * Exported for direct unit testing.
  */
@@ -165,23 +166,25 @@ export function readOnlyIds(
   spec: OpenAPISpec,
   body: SchemaObject,
 ): SchemaObject {
-  const fix = (s: SchemaObject): SchemaObject => {
-    const id = s.properties?.id;
-    if (!id?.$ref || id.readOnly) return s;
-    let target: SchemaObject;
-    try {
-      target = resolveRef(spec, id.$ref);
-    } catch {
-      return s;
-    }
-    if (!target.readOnly) return s;
-    return {
-      ...s,
-      properties: { ...s.properties, id: { ...id, readOnly: true } },
-    };
+  const id = body.properties?.id;
+  if (!id || id.readOnly || !isReadOnly(spec, id)) return body;
+  return {
+    ...body,
+    properties: { ...body.properties, id: { ...id, readOnly: true } },
   };
-  const out = fix(body);
-  return out.oneOf ? { ...out, oneOf: out.oneOf.map(fix) } : out;
+}
+
+function isReadOnly(spec: OpenAPISpec, s: SchemaObject, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (s.readOnly) return true;
+  if (s.$ref) {
+    try {
+      return isReadOnly(spec, resolveRef(spec, s.$ref), depth + 1);
+    } catch {
+      return false;
+    }
+  }
+  return (s.allOf ?? []).some((part) => isReadOnly(spec, part, depth + 1));
 }
 
 /**

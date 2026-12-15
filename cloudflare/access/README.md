@@ -193,9 +193,10 @@ those names as a read.
 Swamp cannot move a secret that sits inside a list, map or union into a vault,
 so the method deletes those before it stores the result.
 
+`access_applications_add_an_application`, `update_an_access_application`,
 `access_identity_providers_add_an_access_identity_provider`,
 `update_an_access_identity_provider`, `create_user`,
-`update_access_user_populations_replace_user`, `update_user` also send keys
+`update_access_user_populations_replace_user` and `update_user` also send keys
 their arguments do not declare, as given. Swamp cannot redact such a key, so it
 is recorded in run history in plain text: never put a secret in one.
 

@@ -4,6 +4,7 @@
 
 import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import {
+  argumentsKeepUndeclaredKeys,
   bodyReferencesArgs,
   classifyOperation,
   classifyServiceMethods,
@@ -1321,4 +1322,48 @@ Deno.test("generateModelSource: a caller-chosen body id is declared; a read-only
   group = makeGroup(readOnly);
   src = generateModelSource(group, classifyServiceMethods(group), "1");
   assertEquals(/\n\s+id: z\.string\(\)/.test(src), false);
+});
+
+Deno.test("argumentsKeepUndeclaredKeys: follows the arguments schema, not the raw body", () => {
+  const closedUnion = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/consumers",
+    requestBody: {
+      type: "object",
+      oneOf: [
+        {
+          type: "object",
+          properties: { type: { type: "string", enum: ["worker"] } },
+        },
+        {
+          type: "object",
+          properties: { type: { type: "string", enum: ["http_pull"] } },
+        },
+      ],
+    },
+  });
+  assertEquals(argumentsKeepUndeclaredKeys(closedUnion), false);
+  const overlapping = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/topup",
+    requestBody: {
+      oneOf: [
+        { type: "object", properties: { amount: { type: "number" } } },
+        {
+          type: "object",
+          properties: {
+            amount: { type: "number" },
+            payment_method_id: { type: "string" },
+          },
+        },
+      ],
+    },
+  });
+  assertEquals(argumentsKeepUndeclaredKeys(overlapping), true);
+  const redacted = makeOp({
+    httpMethod: "put",
+    path: "/zones/{zone_id}/api_gateway/tunnels",
+    requestBody: { type: "object", "x-swamp-sensitive": true },
+  });
+  assertEquals(argumentsKeepUndeclaredKeys(redacted), false);
 });
