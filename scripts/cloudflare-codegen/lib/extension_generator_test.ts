@@ -498,6 +498,13 @@ Deno.test("generateSecretsSection: lists secret inputs, vaulted outputs and stri
     section.includes("| `create_store_credentials` | `token` | — | — |"),
     true,
   );
+  // Names are escaped for a table cell: backslashes, then pipes.
+  assertEquals(
+    generateSecretsSection([
+      readmeMethod("create_odd", "create", { inputSecrets: ["a|b\\c"] }),
+    ]).includes("`a\\|b\\\\c`"),
+    true,
+  );
   // An argument redacted whole is named, with the secrets it holds.
   assertEquals(
     section.includes(

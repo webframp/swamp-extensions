@@ -149,8 +149,12 @@ Apache-2.0 — see [LICENSE.md](LICENSE.md).
  */
 export function generateSecretsSection(methods: ClassifiedMethod[]): string {
   const plan = planSecrets(methods);
+  // A table cell: backslashes first, so the `\|` added for a pipe is the only
+  // escape in the result.
   const code = (name: string) =>
-    `\`${name.replace(/`/g, "").replace(/\|/g, "\\|")}\``;
+    `\`${
+      name.replace(/`/g, "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|")
+    }\``;
   const cell = (items: string[]) =>
     items.length > 0 ? items.map(code).join(", ") : "—";
   // An argument redacted whole is the one to pass from a vault; name it, with
