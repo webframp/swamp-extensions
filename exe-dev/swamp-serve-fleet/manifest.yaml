@@ -58,7 +58,7 @@ description: |
   swamp workflow run @webframp/bootstrap-swamp-serve-fleet \
     --input migrate_vaults='["gitlab"]' --input vault_type=@zts/aws-ssm
   # the run suspends at the approval gate; approve to cut over:
-  swamp workflow approve @webframp/bootstrap-swamp-serve-fleet approve-cutover --run <id>
+  swamp workflow approve @webframp/bootstrap-swamp-serve-fleet approve-cutover --run <id> --resume
   ```
 
   See the bundled README for the full configuration shape and gotchas.

@@ -55,9 +55,11 @@ provision_orchestrator → enroll_worker → verify → promote
 - **promote**: unattended. Moves the operator's existing local swamp data into
   the new shared datastore (S3/GCS/…) and migrates vaults to a backend the
   orchestrator can read. The local data becomes the fleet's data.
-- **approval gate**: the only human step. `autoResume: true` so serve resumes
-  the run when approved. Everything before this point is reversible; `claim` is
-  not.
+- **approval gate**: the only human step. The run executes locally, so the
+  operator approves and resumes it in one command
+  (`swamp workflow approve … approve-cutover --run <id> --resume`). The
+  workflow's `autoResume: true` only applies to runs serve owns, and serve does
+  not own this one. Everything before this point is reversible; `claim` is not.
 - **cutover**: `datastore config migrate` (managedConfig) +
   `datastore claim
   --address <serveURL>` + restart serve. Serve becomes
@@ -104,10 +106,9 @@ names are operator inputs.
 ## Workflow: `@webframp/bootstrap-swamp-serve-fleet`
 
 Linear DAG, phases as above, `manual_approval` step (`approve-cutover`) before
-`cutover`, `autoResume:
-true`. Inputs mirror global args with generic defaults;
-secrets as `vault.get` refs. Mirrors `aurora-datastore-bootstrap`'s
-provisioner+workflow shape.
+`cutover`; the operator resumes locally with `--resume`. Inputs mirror global
+args with generic defaults; secrets as `vault.get` refs. Mirrors
+`aurora-datastore-bootstrap`'s provisioner+workflow shape.
 
 ## What stays a documented prerequisite
 
