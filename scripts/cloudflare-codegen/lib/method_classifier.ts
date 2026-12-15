@@ -12,7 +12,7 @@
  */
 
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
-import { pathHasPrefix } from "./service_grouper.ts";
+import { pathHasPrefix, sendsWholeBody } from "./service_grouper.ts";
 import type { SchemaObject } from "./schema_fetcher.ts";
 import {
   schemaToZod,
@@ -69,6 +69,11 @@ export interface MethodSecretPlan {
   dropRoot: boolean;
   /** Names of secret inputs the method accepts. */
   inputs: string[];
+  /**
+   * Arguments marked sensitive whole, each with the secrets it holds; see
+   * GroupedOperation.inputSecretArgs.
+   */
+  inputArgs: Record<string, string[]>;
 }
 
 export interface SecretPlan {
@@ -149,6 +154,7 @@ export function planSecrets(methods: ClassifiedMethod[]): SecretPlan {
       wrapRoot: false,
       dropRoot: false,
       inputs: method.operation.inputSecrets ?? [],
+      inputArgs: method.operation.inputSecretArgs ?? {},
     });
     if (!methodWritesResource(method)) continue;
     const r = resourceNameOf(method);
@@ -814,21 +820,6 @@ function generateExecuteBody(
   return lines;
 }
 
-/**
- * True when the request body is sent whole from a `body` argument: a union of
- * shapes, or an object that declares no fields of its own (a free-form object
- * or a map). Spreading such a body's fields into arguments would leave none,
- * so every key the caller passes would be dropped.
- *
- * Exported for direct unit testing.
- */
-export function sendsWholeBody(body: SchemaObject | undefined): boolean {
-  if (!body || body.type === "array") return false;
-  if (body.oneOf) return true;
-  if (body.properties) return false;
-  return body.type === "object" || body.additionalProperties !== undefined;
-}
-
 /** Generate the arguments schema for a method */
 function generateArgsSchema(op: GroupedOperation): string {
   const fields: string[] = [];
@@ -922,14 +913,26 @@ function generateArgsSchema(op: GroupedOperation): string {
     }
   } else if (sendsWholeBody(op.requestBody)) {
     // A free-form object or map body: its keys are the caller's to choose.
-    const desc = op.requestBody!.description
-      ? `.describe("${escapeStr(truncateStr(op.requestBody!.description))}")`
+    // Optional unless the spec requires a body, as it was when no argument
+    // could carry it; the field names it requires are checked by hand, since
+    // it declares no fields to make required.
+    const reqBody = op.requestBody!;
+    let zod = schemaToZod(reqBody, ARG_ZOD_OPTIONS, 2);
+    const needs = reqBody.properties ? [] : reqBody.required ?? [];
+    if (needs.length > 0) {
+      zod += `.refine((b) => ${JSON.stringify(needs)}.every((k) => k in b), {
+      message: "body requires ${needs.map(escapeStr).join(", ")}",
+    })`;
+    }
+    if (!op.requestBodyRequired) zod += ".optional()";
+    const desc = reqBody["x-swamp-sensitive"]
+      ? secretDescribe(reqBody.description)
+      : reqBody.description
+      ? `.describe("${escapeStr(truncateStr(reqBody.description))}")`
       : "";
     if (!seenFields.has("body")) {
       seenFields.add("body");
-      fields.push(
-        `  body: ${schemaToZod(op.requestBody!, ARG_ZOD_OPTIONS, 2)}${desc},`,
-      );
+      fields.push(`  body: ${zod}${desc},`);
     }
   } else if (op.requestBody?.properties) {
     const required = new Set(op.requestBody.required ?? []);
@@ -956,7 +959,15 @@ function generateArgsSchema(op: GroupedOperation): string {
     return "z.object({})";
   }
 
-  return `z.object({\n${fields.join("\n")}\n    })`;
+  // A body that declares fields and also accepts others (`properties` with
+  // `additionalProperties`) is built from every argument but the path and
+  // query ones, so the extra keys must survive parsing to reach it.
+  const open = !sendsWholeBody(op.requestBody) &&
+      op.requestBody?.type !== "array" && op.requestBody?.properties &&
+      op.requestBody.additionalProperties
+    ? ".passthrough()"
+    : "";
+  return `z.object({\n${fields.join("\n")}\n    })${open}`;
 }
 
 /**

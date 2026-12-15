@@ -6306,7 +6306,6 @@ export const model = {
       arguments: z.object({
         gateway_id: z.string(),
         id: z.string(),
-        body: z.object({}).passthrough(),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -6324,7 +6323,11 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body = args.body;
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["gateway_id", "id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -8179,7 +8182,7 @@ export const model = {
           "A Workers AI model ID or an AI Gateway model ID compatible with the OpenAI Ch...",
         ),
         stream: z.boolean().optional(),
-      }),
+      }).passthrough(),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -9331,7 +9334,7 @@ export const model = {
           "A Workers AI model ID or an AI Gateway model ID compatible with the OpenAI Ch...",
         ),
         stream: z.boolean().optional(),
-      }),
+      }).passthrough(),
       execute: async (
         args: Record<string, unknown>,
         context: {

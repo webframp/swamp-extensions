@@ -461,6 +461,10 @@ Deno.test("generateSecretsSection: lists secret inputs, vaulted outputs and stri
     readmeMethod("create_store_credentials", "create", {
       inputSecrets: ["token"],
     }),
+    readmeMethod("create_origin", "create", {
+      inputSecrets: ["access_client_secret", "password", "token"],
+      inputSecretArgs: { origin: ["access_client_secret", "password"] },
+    }),
     readmeMethod("create_temp_access_credentials", "create", {
       responseSchema: {
         type: "object",
@@ -491,6 +495,13 @@ Deno.test("generateSecretsSection: lists secret inputs, vaulted outputs and stri
   );
   assertEquals(
     section.includes("| `create_store_credentials` | `token` | — | — |"),
+    true,
+  );
+  // An argument redacted whole is named, with the secrets it holds.
+  assertEquals(
+    section.includes(
+      "| `create_origin` | `origin` (`access_client_secret`, `password`), `token` | — | — |",
+    ),
     true,
   );
   assertEquals(

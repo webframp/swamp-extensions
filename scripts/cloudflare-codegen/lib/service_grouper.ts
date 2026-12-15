@@ -64,6 +64,15 @@ export interface GroupedOperation {
    */
   inputSecrets?: string[];
   /**
+   * Arguments marked sensitive as a whole because the secrets they hold
+   * cannot be marked one by one, each with the names of those secrets
+   * (`origin` holds `password`). The README tells the caller to pass the
+   * argument itself from a vault.
+   */
+  inputSecretArgs?: Record<string, string[]>;
+  /** Whether the spec marks the request body as required. */
+  requestBodyRequired?: boolean;
+  /**
    * Where the secrets in the response sit and how the generated method keeps
    * them out of plaintext storage (see sensitivity.ts).
    */
@@ -134,8 +143,64 @@ export function groupOperations(
     }
   }
 
+  for (const group of groups.values()) markFieldlessSecretBodies(group);
+
   // Filter out services with no operations
   return Array.from(groups.values()).filter((g) => g.operations.length > 0);
+}
+
+/**
+ * True when the request body is sent whole from a `body` argument: a union of
+ * shapes, or an object that declares no fields of its own but accepts some (a
+ * free-form object or a map). Spreading such a body's fields into arguments
+ * would leave none, so every key the caller passes would be dropped. A closed
+ * empty object (`additionalProperties: false`) accepts no keys and is not
+ * sent whole.
+ *
+ * Exported for direct unit testing.
+ */
+export function sendsWholeBody(body: SchemaObject | undefined): boolean {
+  if (!body || body.type === "array") return false;
+  if (body.oneOf) return true;
+  if (body.properties && Object.keys(body.properties).length > 0) return false;
+  if (body.additionalProperties === false) return false;
+  return body.type === "object" || body.additionalProperties !== undefined;
+}
+
+/**
+ * Mark a field-less body sensitive when it writes the same objects as a
+ * sibling that names secrets: a request to the same path, or to one item
+ * under it (`PUT /ipsec_tunnels` beside `POST /ipsec_tunnels` and
+ * `PUT /ipsec_tunnels/{id}`, which take a `psk`). The body declares no fields,
+ * so nothing inside it can be marked; swamp redacts it whole instead.
+ *
+ * Exported for direct unit testing.
+ */
+export function markFieldlessSecretBodies(group: ServiceGroup): void {
+  for (const op of group.operations) {
+    const body = op.requestBody;
+    if (!body || body.oneOf || !sendsWholeBody(body)) continue;
+    if (body["x-swamp-sensitive"]) continue;
+    // One path parameter segment under this path: `<path>/{id}`.
+    const isItem = (path: string) => {
+      const rest = path.startsWith(`${op.path}/`)
+        ? path.slice(op.path.length + 1)
+        : "";
+      return /^\{[^/{}]+\}$/.test(rest);
+    };
+    const secrets = new Set<string>();
+    for (const sibling of group.operations) {
+      if (sibling === op) continue;
+      if (sibling.path !== op.path && !isItem(sibling.path)) continue;
+      for (const s of sibling.inputSecrets ?? []) secrets.add(s);
+    }
+    if (secrets.size === 0) continue;
+    const names = [...secrets].sort();
+    op.requestBody = { ...body, "x-swamp-sensitive": true };
+    op.inputSecrets = [...new Set([...(op.inputSecrets ?? []), ...names])]
+      .sort();
+    op.inputSecretArgs = { ...op.inputSecretArgs, body: names };
+  }
 }
 
 /**
@@ -321,7 +386,25 @@ function extractOperation(
   // secrets themselves (`psk`, not the `psks` list holding them): the README
   // lists them, and the instance-name hash leaves out only those leaves.
   const inputSecrets = collectInputSecretNames(spec, requestBody, queryParams);
-  requestBody = markOpaqueInputSecrets(spec, requestBody);
+  const inputSecretArgs: Record<string, string[]> = {};
+  requestBody = markOpaqueInputSecrets(spec, requestBody, (name, secrets) => {
+    inputSecretArgs[name] = [
+      ...new Set([...(inputSecretArgs[name] ?? []), ...secrets]),
+    ].sort();
+  });
+  if (
+    requestBody && typeof requestBody.additionalProperties === "object" &&
+    requestBody.additionalProperties.$ref
+  ) {
+    // A map body's value schema, so the type mapper can type its entries.
+    requestBody = {
+      ...requestBody,
+      additionalProperties: resolveSchema(
+        spec,
+        requestBody.additionalProperties,
+      ),
+    };
+  }
   const prepared = prepareResponseSchema(spec, responseSchema, isCollection);
 
   return {
@@ -340,6 +423,8 @@ function extractOperation(
     deprecated: operation.deprecated ?? false,
     tags: operation.tags ?? [],
     inputSecrets,
+    ...(Object.keys(inputSecretArgs).length > 0 ? { inputSecretArgs } : {}),
+    ...(operation.requestBody?.required ? { requestBodyRequired: true } : {}),
     responseSecrets: prepared.secrets,
   };
 }

@@ -147,6 +147,21 @@ export function generateSecretsSection(methods: ClassifiedMethod[]): string {
   const plan = planSecrets(methods);
   const cell = (items: string[]) =>
     items.length > 0 ? items.map((i) => `\`${i}\``).join(", ") : "—";
+  // An argument redacted whole is the one to pass from a vault; name it, with
+  // the secrets it holds.
+  const inputsCell = (
+    entry: { inputs: string[]; inputArgs: Record<string, string[]> },
+  ) => {
+    const held = new Set(Object.values(entry.inputArgs).flat());
+    const parts = Object.entries(entry.inputArgs)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([arg, secrets]) =>
+        secrets.length > 0 ? `\`${arg}\` (${cell(secrets)})` : `\`${arg}\``
+      );
+    const loose = entry.inputs.filter((i) => !held.has(i));
+    if (loose.length > 0) parts.push(cell(loose));
+    return parts.length > 0 ? parts.join(", ") : "—";
+  };
   const rows: string[] = [];
   for (const method of methods) {
     const entry = plan.methods.get(method.name);
@@ -158,7 +173,7 @@ export function generateSecretsSection(methods: ClassifiedMethod[]): string {
     if (entry.dropRoot) removed.push("(the returned value)");
     if (entry.inputs.length + vaulted.length + removed.length === 0) continue;
     rows.push(
-      `| \`${method.name}\` | ${cell(entry.inputs)} | ${cell(vaulted)} | ${
+      `| \`${method.name}\` | ${inputsCell(entry)} | ${cell(vaulted)} | ${
         cell(removed)
       } |`,
     );

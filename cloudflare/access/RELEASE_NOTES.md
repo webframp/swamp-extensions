@@ -36,4 +36,6 @@ defaults, such as `name: "App Launcher"` or `session_duration: "24h"`;
 Cloudflare applies them itself when a field is left out. The infrastructure
 application shape now documents `type` and `target_criteria` as required;
 Cloudflare enforces them. `update_user` sends each operation's `value` as given;
-before, an object value arrived empty.
+before, an object value arrived empty. `create_user` and
+`update_access_user_populations_replace_user` now send attributes the spec does
+not list, such as SCIM extension attributes; before, they were dropped.

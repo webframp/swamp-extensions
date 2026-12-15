@@ -11864,7 +11864,7 @@ export const model = {
           "The SCIM schemas that apply to this resource.",
         ),
         userName: z.string().optional(),
-      }),
+      }).passthrough(),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -11954,7 +11954,7 @@ export const model = {
           "The SCIM schemas that apply to this resource.",
         ),
         userName: z.string().optional(),
-      }),
+      }).passthrough(),
       execute: async (
         args: Record<string, unknown>,
         context: {

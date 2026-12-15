@@ -20,5 +20,8 @@ keys.
 
 **Fixed:** `update_multiple_gre_tunnels`, `update_multiple_interconnects` and
 `update_multiple_ipsec_tunnels` always sent an empty body, because Cloudflare
-declares it without fields. They now take the request as a `body` argument and
-send it as given.
+declares it without fields. They now take the request as a required `body`
+argument holding at least an `id`, and send it as given. The
+`update_multiple_ipsec_tunnels` body can carry tunnel pre-shared keys, so it is
+marked sensitive: pass it with a `vault.get` expression, and swamp redacts it
+whole.

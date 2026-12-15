@@ -31,3 +31,20 @@ Deno.test("resolveSchema: keeps a schema's own properties beside its allOf", () 
   ]);
   assertEquals(out.required!.sort(), ["approval_groups", "name"]);
 });
+
+Deno.test("resolveSchema: keeps a composed part's additionalProperties", () => {
+  const spec: OpenAPISpec = {
+    openapi: "3.0.3",
+    info: { title: "Test", version: "1.0" },
+    paths: {},
+    components: {
+      schemas: {
+        map: { type: "object", additionalProperties: { type: "string" } },
+      },
+    },
+  };
+  const out = resolveSchema(spec, {
+    allOf: [{ $ref: "#/components/schemas/map" }],
+  });
+  assertEquals(out.additionalProperties, { type: "string" });
+});

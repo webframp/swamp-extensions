@@ -5,13 +5,15 @@
 import { assertEquals } from "@std/assert";
 import {
   anyOfBodyAsOneOf,
+  type GroupedOperation,
   groupOperations,
+  markFieldlessSecretBodies,
   pathHasPrefix,
   unwrapEnvelopeBody,
   withTemplatePlaceholders,
 } from "./service_grouper.ts";
 import type { OpenAPISpec } from "./schema_fetcher.ts";
-import type { ServiceConfig } from "../config.ts";
+import { type ServiceConfig, SERVICES } from "../config.ts";
 
 function makeMinimalSpec(paths: Record<string, unknown>): OpenAPISpec {
   return {
@@ -784,4 +786,46 @@ Deno.test("anyOfBodyAsOneOf: an anyOf-only body becomes a oneOf union", () => {
   // A body with its own properties is left alone.
   const withProps = { anyOf: [a], properties: { z: { type: "string" } } };
   assertEquals(anyOfBodyAsOneOf(withProps), withProps);
+});
+
+Deno.test("markFieldlessSecretBodies: a field-less body beside a secret-taking sibling is marked whole", () => {
+  const op = (
+    httpMethod: string,
+    path: string,
+    extra: Partial<GroupedOperation>,
+  ): GroupedOperation => ({
+    httpMethod,
+    path,
+    operationId: `${httpMethod}${path}`,
+    summary: "",
+    description: "",
+    pathParams: [],
+    queryParams: [],
+    isCollection: false,
+    usesCursorPagination: false,
+    deprecated: false,
+    tags: [],
+    hasSuccessResponseBody: true,
+    ...extra,
+  });
+  const base = "/accounts/{account_id}/magic/ipsec_tunnels";
+  const many = op("put", base, { requestBody: { type: "object" } });
+  const other = op("put", "/accounts/{account_id}/magic/gre_tunnels", {
+    requestBody: { type: "object" },
+  });
+  const group = {
+    config: SERVICES[0],
+    operations: [
+      op("post", base, { inputSecrets: ["psk"] }),
+      op("put", `${base}/{ipsec_tunnel_id}`, { inputSecrets: ["psk"] }),
+      many,
+      other,
+    ],
+  };
+  markFieldlessSecretBodies(group);
+  assertEquals(many.requestBody!["x-swamp-sensitive"], true);
+  assertEquals(many.inputSecrets, ["psk"]);
+  assertEquals(many.inputSecretArgs, { body: ["psk"] });
+  // No sibling of the GRE path takes a secret.
+  assertEquals(other.requestBody!["x-swamp-sensitive"], undefined);
 });

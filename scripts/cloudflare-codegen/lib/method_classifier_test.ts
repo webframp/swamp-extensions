@@ -10,11 +10,10 @@ import {
   generateMethodName,
   generateModelSource,
   planSecrets,
-  sendsWholeBody,
 } from "./method_classifier.ts";
 import { unionStripsVariants } from "./type_mapper.ts";
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
-import { groupOperations } from "./service_grouper.ts";
+import { groupOperations, sendsWholeBody } from "./service_grouper.ts";
 import { generateApiLib } from "./extension_generator.ts";
 import type { OpenAPISpec } from "./schema_fetcher.ts";
 import type { ServiceConfig } from "../config.ts";
@@ -1230,6 +1229,48 @@ Deno.test("sendsWholeBody: unions and field-less objects are sent whole", () => 
     sendsWholeBody({ type: "array", items: { type: "object" } }),
     false,
   );
+  // A closed empty object accepts no keys: nothing to carry.
+  assertEquals(
+    sendsWholeBody({ type: "object", additionalProperties: false }),
+    false,
+  );
+  // An empty `properties` (a flattened allOf) declares no fields either.
+  assertEquals(sendsWholeBody({ type: "object", properties: {} }), true);
+});
+
+Deno.test("generateModelSource: a whole body is optional unless required, and checks its required names", () => {
+  const body = { type: "object", required: ["id"] } as const;
+  const optional = makeOp({
+    httpMethod: "put",
+    path: "/zones/{zone_id}/api_gateway/things",
+    operationId: "things-update-many",
+    requestBody: { ...body, required: ["id"] },
+  });
+  let group = makeGroup(optional);
+  let src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertStringIncludes(src, '["id"].every((k) => k in b)');
+  assertStringIncludes(src, "}).optional()");
+
+  const required = { ...optional, requestBodyRequired: true };
+  group = makeGroup(required);
+  src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(src.includes("}).optional()"), false);
+});
+
+Deno.test("generateModelSource: a body with fields that accepts others keeps the extra arguments", () => {
+  const op = makeOp({
+    httpMethod: "post",
+    path: "/zones/{zone_id}/api_gateway/chat",
+    operationId: "chat-create",
+    requestBody: {
+      type: "object",
+      properties: { messages: { type: "array", items: { type: "object" } } },
+      additionalProperties: true,
+    },
+  });
+  const group = makeGroup(op);
+  const src = generateModelSource(group, classifyServiceMethods(group), "1");
+  assertEquals(/\}\)\.passthrough\(\),\s*execute/.test(src), true);
 });
 
 Deno.test("generateModelSource: a free-form body is taken and sent as `body`", () => {

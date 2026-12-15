@@ -752,7 +752,12 @@ export const model = {
     patch_discovered_operations: {
       description: "Edit discovered web and API operations",
       arguments: z.object({
-        body: z.record(z.string(), z.unknown()),
+        body: z.record(
+          z.string(),
+          z.object({
+            state: z.unknown().optional(),
+          }),
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,

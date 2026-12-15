@@ -17,7 +17,10 @@ including `messages`, `max_tokens`, `target_lang` and
 own.
 
 **Fixed:** `create_workers_ai_post_run_generic` always sent an empty `input`,
-the `conditions` of dynamic routes arrived empty, and
-`aig_config_test_providers` always sent an empty body. All three now reach the
-API as given; `aig_config_test_providers` takes its request as a `body`
-argument.
+and the `conditions` of dynamic routes arrived empty. Both now reach the API as
+given.
+
+**Fixed:** `create_ai_search_namespace_instance_chat_completion` and
+`create_ai_search_namespace_multi_instance_chat_completion` dropped every
+argument the spec does not list but the API accepts, such as `temperature` and
+`max_tokens`. They now send them.

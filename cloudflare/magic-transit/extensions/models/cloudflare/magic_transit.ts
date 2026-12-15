@@ -5911,7 +5911,12 @@ export const model = {
     update_multiple_interconnects: {
       description: "Update multiple interconnects",
       arguments: z.object({
-        body: z.object({}).passthrough(),
+        body: z.object({}).passthrough().refine(
+          (b) => ["id"].every((k) => k in b),
+          {
+            message: "body requires id",
+          },
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -6810,7 +6815,12 @@ export const model = {
     update_multiple_gre_tunnels: {
       description: "Update multiple GRE tunnels",
       arguments: z.object({
-        body: z.object({}).passthrough(),
+        body: z.object({}).passthrough().refine(
+          (b) => ["id"].every((k) => k in b),
+          {
+            message: "body requires id",
+          },
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -7061,7 +7071,14 @@ export const model = {
     update_multiple_ipsec_tunnels: {
       description: "Update multiple IPsec tunnels",
       arguments: z.object({
-        body: z.object({}).passthrough(),
+        body: z.object({}).passthrough().refine(
+          (b) => ["id"].every((k) => k in b),
+          {
+            message: "body requires id",
+          },
+        ).describe(
+          "Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
       }),
       execute: async (
         args: Record<string, unknown>,

@@ -218,6 +218,11 @@ export function resolveSchema(
           ...new Set([...(merged.required ?? []), ...resolved.required]),
         ];
       }
+      // Keep whether the composed object accepts undeclared keys: a map part
+      // (`additionalProperties`) must not turn into a closed empty object.
+      if (resolved.additionalProperties && !merged.additionalProperties) {
+        merged.additionalProperties = resolved.additionalProperties;
+      }
     }
     if (merged.required?.length === 0) delete merged.required;
     return merged;
