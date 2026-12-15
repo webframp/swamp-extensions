@@ -784,7 +784,19 @@ export const model = {
   type: "@webframp/exe-dev/swamp-serve-fleet",
   version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
-  upgrades: [],
+  upgrades: [
+    {
+      toVersion: "2026.11.20.1",
+      description:
+        "No migration needed: added optional fetchedAt and durationMs fields",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
+      description: "No schema changes: workflow step type fix",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
 
   resources: {
     orchestrator: {

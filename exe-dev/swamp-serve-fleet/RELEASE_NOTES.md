@@ -13,3 +13,7 @@ datastore.
 `swamp workflow approve @webframp/bootstrap-swamp-serve-fleet --run <id>`, which
 swamp rejects because it omits the step name. Both now show
 `... approve-cutover --run <id>`.
+
+**Fixed:** The model declared no upgrade chain, so resources stored by
+`2026.11.05.1` or `2026.11.20.1` had no migration path to this version. Both
+steps are now declared. They change no data.
