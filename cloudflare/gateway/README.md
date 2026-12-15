@@ -56,7 +56,11 @@ swamp model create @webframp/cloudflare/gateway cf-gateway \
 | `list_dns_destination_ips`                                               | List Zero Trust Gateway DNS destination IPv4 address pairs      |
 | `get_egress_cidr_pairs`                                                  | Get gateway egress CIDRs pairs assigned to this account         |
 | `list_zero_trust_lists`                                                  | List Zero Trust lists                                           |
+| `zero_trust_lists_create_zero_trust_list`                                | Create Zero Trust list                                          |
 | `list_details`                                                           | Get Zero Trust list details                                     |
+| `zero_trust_lists_update_zero_trust_list`                                | Update Zero Trust list                                          |
+| `zero_trust_lists_patch_zero_trust_list`                                 | Patch Zero Trust list.                                          |
+| `zero_trust_lists_delete_zero_trust_list`                                | Delete Zero Trust list                                          |
 | `list_items`                                                             | Get Zero Trust list items                                       |
 | `list_zero_trust_gateway_locations`                                      | List Zero Trust Gateway locations                               |
 | `create_zero_trust_gateway_location`                                     | Create a Zero Trust Gateway location                            |
@@ -67,8 +71,10 @@ swamp model create @webframp/cloudflare/gateway cf-gateway \
 | `update_logging_settings_for_the_zero_trust_account`                     | Update Zero Trust account logging settings                      |
 | `list_zero_trust_gateway_operations`                                     | List Zero Trust Gateway operations                              |
 | `get_zero_trust_gateway_operations_zero_trust_gateway_operation_details` | Zero Trust Gateway operation details                            |
+| `zero_trust_gateway_pacfiles_list`                                       | List PAC files                                                  |
 | `create_pacfile`                                                         | Create a PAC file                                               |
 | `get_zero_trust_gateway_pacfiles_details`                                | Get a PAC file                                                  |
+| `zero_trust_gateway_pacfiles_update`                                     | Update a Zero Trust Gateway PAC file                            |
 | `delete`                                                                 | Delete a PAC file                                               |
 | `list_proxy_endpoints`                                                   | List proxy endpoints                                            |
 | `create_proxy_endpoint`                                                  | Create a proxy endpoint                                         |

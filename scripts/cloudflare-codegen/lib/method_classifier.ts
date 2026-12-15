@@ -12,8 +12,13 @@
  */
 
 import type { GroupedOperation, ServiceGroup } from "./service_grouper.ts";
+import { pathHasPrefix, sendsWholeBody } from "./service_grouper.ts";
 import type { SchemaObject } from "./schema_fetcher.ts";
-import { schemaToZod, type TypeMapperOptions } from "./type_mapper.ts";
+import {
+  schemaToZod,
+  type TypeMapperOptions,
+  unionStripsVariants,
+} from "./type_mapper.ts";
 import { ZOD_VERSION } from "../config.ts";
 import type { ServiceConfig } from "../config.ts";
 import {
@@ -30,6 +35,7 @@ const ARG_ZOD_OPTIONS: TypeMapperOptions = {
   indent: 2,
   isSensitive: isSensitiveArgField,
   sensitiveHint: SECRET_ARG_HINT,
+  keepAcceptedKeys: true,
 };
 
 /** Type-mapper options for resource schemas: mark secrets for the vault. */
@@ -63,6 +69,13 @@ export interface MethodSecretPlan {
   dropRoot: boolean;
   /** Names of secret inputs the method accepts. */
   inputs: string[];
+  /**
+   * Arguments marked sensitive whole, each with the secrets it holds; see
+   * GroupedOperation.inputSecretArgs.
+   */
+  inputArgs: Record<string, string[]>;
+  /** Secret inputs that sit outside every value in inputArgs. */
+  inputsOutside: string[];
 }
 
 export interface SecretPlan {
@@ -143,6 +156,9 @@ export function planSecrets(methods: ClassifiedMethod[]): SecretPlan {
       wrapRoot: false,
       dropRoot: false,
       inputs: method.operation.inputSecrets ?? [],
+      inputArgs: method.operation.inputSecretArgs ?? {},
+      inputsOutside: method.operation.inputSecretsOutsideArgs ??
+        method.operation.inputSecrets ?? [],
     });
     if (!methodWritesResource(method)) continue;
     const r = resourceNameOf(method);
@@ -331,30 +347,82 @@ function sanitizeMethodName(name: string): string {
 
 /**
  * Classify all operations in a service group into methods.
- * De-duplicates by method name (first wins).
+ *
+ * Names are assigned in two passes, so no operation is silently dropped:
+ *
+ * 1. Every operation tries its {@link generateMethodName} name, first come
+ *    first served. Primary operations go before those under the service's
+ *    `variantPathPrefixes`, and otherwise keep spec order, so for a given spec
+ *    every name that pass 1 assigned before keeps its operation.
+ * 2. Each operation that lost its name in pass 1 is named after its full
+ *    operationId, which the OpenAPI spec keeps unique, or, without one, after
+ *    its HTTP method and path.
+ *
+ * A name still taken after pass 2 throws: generating would otherwise drop an
+ * endpoint without a word.
+ *
+ * A changed spec can still hand a name to another operation, for example when
+ * the operation that held it is removed. main.ts refuses that through
+ * endpoint_guard.ts, which compares each name's endpoint with the model on
+ * disk.
+ *
+ * A variant operation's description ends in the service's `variantLabel`.
  */
 export function classifyServiceMethods(
   group: ServiceGroup,
 ): ClassifiedMethod[] {
-  const methods: ClassifiedMethod[] = [];
-  const seen = new Set<string>();
+  const variantPrefixes = group.config.variantPathPrefixes ?? [];
+  const isVariant = (op: GroupedOperation) =>
+    variantPrefixes.some((prefix) => pathHasPrefix(op.path, prefix));
+  const ordered = [
+    ...group.operations.filter((op) => !isVariant(op)),
+    ...group.operations.filter(isVariant),
+  ];
 
-  for (const op of group.operations) {
+  const taken = new Map<string, GroupedOperation>();
+  const named: { op: GroupedOperation; type: MethodType; name?: string }[] = [];
+
+  // Pass 1: the generated name, first come first served.
+  for (const op of ordered) {
     const type = classifyOperation(op);
     const name = generateMethodName(op, type);
-
-    if (seen.has(name)) continue;
-    seen.add(name);
-
-    methods.push({
-      name,
-      type,
-      description: op.summary || op.description || `${type} operation`,
-      operation: op,
-    });
+    if (taken.has(name)) {
+      named.push({ op, type });
+    } else {
+      taken.set(name, op);
+      named.push({ op, type, name });
+    }
   }
 
-  return methods;
+  // Pass 2: operations whose name was taken get one from their identity.
+  for (const entry of named) {
+    if (entry.name !== undefined) continue;
+    const { op } = entry;
+    const name = op.operationId
+      ? sanitizeMethodName(op.operationId)
+      : sanitizeMethodName(`${op.httpMethod}_${op.path}`);
+    const holder = taken.get(name);
+    if (holder) {
+      throw new Error(
+        `${group.config.name}: cannot name ${op.httpMethod.toUpperCase()} ` +
+          `${op.path}; "${name}" already names ` +
+          `${holder.httpMethod.toUpperCase()} ${holder.path}`,
+      );
+    }
+    taken.set(name, op);
+    entry.name = name;
+  }
+
+  const label = group.config.variantLabel ?? "variant";
+  return named.map(({ op, type, name }) => {
+    const description = op.summary || op.description || `${type} operation`;
+    return {
+      name: name!,
+      type,
+      description: isVariant(op) ? `${description} (${label})` : description,
+      operation: op,
+    };
+  });
 }
 
 /**
@@ -756,6 +824,17 @@ function generateExecuteBody(
   return lines;
 }
 
+/**
+ * True when a method's arguments keep keys they do not declare, which swamp
+ * cannot redact: read from the arguments schema the method is generated
+ * with, so it matches what is actually sent. A body redacted whole does not
+ * count.
+ */
+export function argumentsKeepUndeclaredKeys(op: GroupedOperation): boolean {
+  if (op.requestBody?.["x-swamp-sensitive"]) return false;
+  return /\.passthrough\(\)|z\.record\(/.test(generateArgsSchema(op));
+}
+
 /** Generate the arguments schema for a method */
 function generateArgsSchema(op: GroupedOperation): string {
   const fields: string[] = [];
@@ -824,8 +903,15 @@ function generateArgsSchema(op: GroupedOperation): string {
   } else if (op.requestBody?.oneOf) {
     // Discriminated union request body (e.g., workers_secret with oneOf variants).
     // Expose the union as a required `body` argument using z.union.
+    // z.union keeps the first variant that parses, strips the keys it does
+    // not declare and fills in its defaults. Where an earlier variant accepts
+    // a later one's input, every object of every variant, at any depth, keeps
+    // the keys it is given and adds no defaults.
+    const variantOpts = unionStripsVariants(op.requestBody.oneOf)
+      ? { ...ARG_ZOD_OPTIONS, openObjects: true }
+      : ARG_ZOD_OPTIONS;
     const variantZods = op.requestBody.oneOf.map((variant) =>
-      schemaToZod(variant, ARG_ZOD_OPTIONS, 2)
+      schemaToZod(variant, variantOpts, 2)
     );
     const desc = op.requestBody.description
       ? `.describe("${escapeStr(truncateStr(op.requestBody.description))}")`
@@ -840,11 +926,40 @@ function generateArgsSchema(op: GroupedOperation): string {
         );
       }
     }
+  } else if (sendsWholeBody(op.requestBody)) {
+    // A free-form object or map body: its keys are the caller's to choose.
+    // Optional unless the spec requires a body, as it was when no argument
+    // could carry it; the field names it requires are checked by hand, since
+    // it declares no fields to make required.
+    const reqBody = op.requestBody!;
+    let zod = schemaToZod(reqBody, ARG_ZOD_OPTIONS, 2);
+    const needs = Object.keys(reqBody.properties ?? {}).length > 0
+      ? []
+      : reqBody.required ?? [];
+    if (needs.length > 0) {
+      zod += `.refine((b) =>
+      typeof b === "object" && b !== null &&
+      ${JSON.stringify(needs)}.every((k) => k in b), {
+      message: "body requires ${needs.map(escapeStr).join(", ")}",
+    })`;
+    }
+    if (!op.requestBodyRequired) zod += ".optional()";
+    const desc = reqBody["x-swamp-sensitive"]
+      ? secretDescribe(reqBody.description)
+      : reqBody.description
+      ? `.describe("${escapeStr(truncateStr(reqBody.description))}")`
+      : "";
+    if (!seenFields.has("body")) {
+      seenFields.add("body");
+      fields.push(`  body: ${zod}${desc},`);
+    }
   } else if (op.requestBody?.properties) {
     const required = new Set(op.requestBody.required ?? []);
     for (const [name, prop] of Object.entries(op.requestBody.properties)) {
-      // Skip id fields in request bodies
-      if (name === "id") continue;
+      // A server-assigned id is not the caller's to send. One the caller
+      // chooses (a gateway's or a variant's name) is declared like any other
+      // field; a path parameter of the same name already took its place.
+      if (name === "id" && prop.readOnly) continue;
       const fieldName = sanitizeFieldName(name);
       if (seenFields.has(fieldName)) continue;
       seenFields.add(fieldName);
@@ -861,11 +976,20 @@ function generateArgsSchema(op: GroupedOperation): string {
     }
   }
 
+  // A body that declares fields and also accepts others (`properties` with
+  // `additionalProperties`) is built from every argument but the path and
+  // query ones, so the extra keys must survive parsing to reach it.
+  const open = !sendsWholeBody(op.requestBody) &&
+      op.requestBody?.type !== "array" && op.requestBody?.properties &&
+      op.requestBody.additionalProperties
+    ? ".passthrough()"
+    : "";
+
   if (fields.length === 0) {
-    return "z.object({})";
+    return `z.object({})${open}`;
   }
 
-  return `z.object({\n${fields.join("\n")}\n    })`;
+  return `z.object({\n${fields.join("\n")}\n    })${open}`;
 }
 
 /**
@@ -1135,6 +1259,47 @@ export function createInstanceSource(
   };
 }
 
+/** The argument names a method takes at the top level of `args`. */
+function topLevelArgNames(method: ClassifiedMethod): Set<string> {
+  const { operation } = method;
+  return new Set(
+    [
+      ...operation.pathParams.map((p) => p.name),
+      ...operation.queryParams.map((p) => p.name),
+      ...Object.keys(operation.requestBody?.properties ?? {}),
+    ].map(sanitizeFieldName),
+  );
+}
+
+/**
+ * Property names that occur below the top level of a method's request body,
+ * at any depth, as far as the body is resolved here. A secret under one of
+ * them must be stripped recursively before the request is hashed, even when
+ * the same name is also a top-level field. A secret that is not a top-level
+ * field at all sits deeper still, behind a `$ref` this walk cannot follow.
+ */
+function nestedBodyNames(method: ClassifiedMethod): Set<string> {
+  const names = new Set<string>();
+  const seen = new Set<SchemaObject>();
+  const walk = (schema: SchemaObject | undefined, nested: boolean) => {
+    if (!schema || seen.has(schema)) return;
+    seen.add(schema);
+    for (const [name, prop] of Object.entries(schema.properties ?? {})) {
+      if (nested) names.add(sanitizeFieldName(name));
+      walk(prop, true);
+    }
+    walk(schema.items, true);
+    if (typeof schema.additionalProperties === "object") {
+      walk(schema.additionalProperties, true);
+    }
+    for (const v of [...(schema.oneOf ?? []), ...(schema.anyOf ?? [])]) {
+      walk(v, nested);
+    }
+  };
+  walk(method.operation.requestBody, false);
+  return names;
+}
+
 function createInstanceStatement(
   method: ClassifiedMethod,
   config: ServiceConfig,
@@ -1163,10 +1328,34 @@ function createInstanceStatement(
       `${indent}    const secretArgs = new Set<string>(${
         JSON.stringify([...new Set(secretKeys)].sort())
       });`,
-      `${indent}    const requestKey = Object.entries(args)`,
-      `${indent}      .filter(([k]) => !secretArgs.has(k))`,
-      `${indent}      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));`,
     );
+    const topLevel = topLevelArgNames(method);
+    const nested = nestedBodyNames(method);
+    if (secretKeys.some((k) => !topLevel.has(k) || nested.has(k))) {
+      // A secret nested in the body (e.g. domains[].auth_code) must leave the
+      // hash too: an instance name derived from it is stored unredacted.
+      lines.push(
+        `${indent}    const omitSecrets = (v: unknown): unknown =>`,
+        `${indent}      Array.isArray(v)`,
+        `${indent}        ? v.map(omitSecrets)`,
+        `${indent}        : v !== null && typeof v === "object"`,
+        `${indent}        ? Object.fromEntries(`,
+        `${indent}          Object.entries(v)`,
+        `${indent}            .filter(([k]) => !secretArgs.has(k))`,
+        `${indent}            .map(([k, x]) => [k, omitSecrets(x)]),`,
+        `${indent}        )`,
+        `${indent}        : v;`,
+        `${indent}    const requestKey = Object.entries(`,
+        `${indent}      omitSecrets(args) as Record<string, unknown>,`,
+        `${indent}    ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));`,
+      );
+    } else {
+      lines.push(
+        `${indent}    const requestKey = Object.entries(args)`,
+        `${indent}      .filter(([k]) => !secretArgs.has(k))`,
+        `${indent}      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));`,
+      );
+    }
     fallbackExpr = `await shortHash(JSON.stringify(requestKey))`;
   }
   if (idFields.length === 0) {
@@ -1235,7 +1424,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   let bodyFilter: string;
   if (reqBody?.type === "array") {
     bodyFilter = `\n${indent}    const body = args.items;`;
-  } else if (reqBody?.oneOf) {
+  } else if (sendsWholeBody(reqBody)) {
     bodyFilter = `\n${indent}    const body = args.body;`;
   } else if (excludeNames.length > 0) {
     bodyFilter = `\n${indent}    const body: Record<string, unknown> = {};
@@ -1300,13 +1489,14 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
 
   // Determine how to build the request body based on schema shape.
   // Bare-array bodies (exposed as `items` arg) must be sent as the raw array.
-  // oneOf union bodies (exposed as `body` arg) must be sent as the raw value.
+  // Union and free-form bodies (exposed as `body` arg) must be sent as the raw
+  // value.
   // Standard object bodies are built by filtering path/query params from args.
   let bodyFilter: string;
   const reqBody = method.operation.requestBody;
   if (reqBody?.type === "array") {
     bodyFilter = `\n${indent}    const body = args.items;`;
-  } else if (reqBody?.oneOf) {
+  } else if (sendsWholeBody(reqBody)) {
     bodyFilter = `\n${indent}    const body = args.body;`;
   } else if (excludeNames.length > 0) {
     bodyFilter = `\n${indent}    const body: Record<string, unknown> = {};
@@ -1365,7 +1555,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
     : "";
   const pathSuffix = hasQueryParams ? "${qs}" : "";
 
-  // Determine how to build the request body, matching the same array/oneOf/
+  // Determine how to build the request body, matching the same array/whole/
   // properties priority as generateArgsSchema so the declared arguments and
   // the value actually sent agree.
   let bodySetup = "";
@@ -1374,7 +1564,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   if (hasBody && reqBody?.type === "array") {
     bodySetup = `\n${indent}    const body = args.items;\n`;
     bodyArg = `\n${indent}      body,`;
-  } else if (hasBody && reqBody?.oneOf) {
+  } else if (hasBody && sendsWholeBody(reqBody)) {
     bodySetup = `\n${indent}    const body = args.body;\n`;
     bodyArg = `\n${indent}      body,`;
   } else if (hasBody && excludeNames.length > 0) {
@@ -1404,8 +1594,8 @@ ${indent}    return { dataHandles: [] };`;
  * response carries no content (a 204, or a 2xx with no JSON schema). It issues
  * the call for its side effect and persists nothing — storing an empty `{}`
  * under a constant instance name would be a data bug. Mirrors the
- * request-building of the create/update/action generators (array body, oneOf
- * union body, or flat body with path/query params excluded; query string
+ * request-building of the create/update/action generators (array body, whole
+ * union or free-form body, or flat body with path/query params excluded; query string
  * appended) but never calls writeResource and never derives an instance name.
  */
 function generateNoContentBody(
@@ -1442,7 +1632,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   if (hasBody && reqBody?.type === "array") {
     bodySetup = `\n${indent}    const body = args.items;\n`;
     bodyArg = `\n${indent}      body,`;
-  } else if (hasBody && reqBody?.oneOf) {
+  } else if (hasBody && sendsWholeBody(reqBody)) {
     bodySetup = `\n${indent}    const body = args.body;\n`;
     bodyArg = `\n${indent}      body,`;
   } else if (hasBody && excludeNames.length > 0) {
@@ -1504,7 +1694,7 @@ ${indent}    const qs = queryParts.length > 0 ? \`?\${queryParts.join("&")}\` : 
   if (hasBody && reqBody?.type === "array") {
     bodySetup = `\n${indent}    const body = args.items;\n`;
     bodyArg = `\n${indent}      body,`;
-  } else if (hasBody && reqBody?.oneOf) {
+  } else if (hasBody && sendsWholeBody(reqBody)) {
     bodySetup = `\n${indent}    const body = args.body;\n`;
     bodyArg = `\n${indent}      body,`;
   } else if (hasBody && excludeNames.length > 0) {

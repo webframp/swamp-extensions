@@ -1050,6 +1050,578 @@ const UpdateMconnConnectorsEditSchema = z.object({
   timezone: z.string().optional(),
 }).passthrough();
 
+const MconnConnectorInterruptsListItemSchema = z.object({
+  reboot: z.object({
+    purge: z.boolean().optional().default(false),
+  }).optional(),
+  restart: z.object({
+    purge: z.boolean().optional().default(false),
+  }).optional(),
+  shutdown: z.object({
+    purge: z.boolean().optional().default(false),
+  }).optional(),
+  submitted_at: z.string().optional(),
+  triggered_at: z.string().optional(),
+}).passthrough();
+
+const MconnConnectorInterruptsListSchema = z.object({
+  items: z.array(MconnConnectorInterruptsListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const MconnConnectorInterruptsCreateSchema = z.object({
+  reboot: z.object({
+    purge: z.boolean().optional().default(false),
+  }).optional(),
+  restart: z.object({
+    purge: z.boolean().optional().default(false),
+  }).optional(),
+  shutdown: z.object({
+    purge: z.boolean().optional().default(false),
+  }).optional(),
+  submitted_at: z.string().optional(),
+  triggered_at: z.string().optional(),
+}).passthrough();
+
+const MconnConnectorTelemetryEventsListSchema = z.object({
+  count: z.number().optional(),
+  cursor: z.string().optional(),
+  items: z.array(z.unknown()).optional(),
+}).passthrough();
+
+const MconnConnectorTelemetryEventsLatestGetSchema = z.object({
+  count: z.number().optional(),
+  items: z.array(z.unknown()).optional(),
+}).passthrough();
+
+const MconnConnectorTelemetryEventsGetSchema = z.object({
+  e: z.unknown().optional(),
+  n: z.number().optional().describe(
+    "Sequence number, used to order events with the same timestamp",
+  ),
+  t: z.number().optional().describe(
+    "Time the Event was recorded (seconds since the Unix epoch)",
+  ),
+  v: z.string().optional().describe("Version"),
+}).passthrough();
+
+const MconnConnectorTelemetrySnapshotsListSchema = z.object({
+  count: z.number().optional(),
+  cursor: z.string().optional(),
+  items: z.array(z.unknown()).optional(),
+}).passthrough();
+
+const MconnConnectorTelemetrySnapshotsLatestGetSchema = z.object({
+  count: z.number().optional(),
+  items: z.array(z.unknown()).optional(),
+}).passthrough();
+
+const MconnConnectorTelemetrySnapshotsGetSchema = z.object({
+  bonds: z.array(z.unknown()).optional(),
+  count_reclaim_failures: z.number().optional().describe(
+    "Count of failures to reclaim space",
+  ),
+  count_reclaimed_paths: z.number().optional().describe(
+    "Count of reclaimed paths",
+  ),
+  count_record_failed: z.number().optional().describe(
+    "Count of failed snapshot recordings",
+  ),
+  count_transmit_failures: z.number().optional().describe(
+    "Count of failed snapshot transmissions",
+  ),
+  cpu_count: z.number().optional().describe("Count of processors/cores"),
+  cpu_pressure_10s: z.number().optional().describe(
+    "Percentage of time over a 10 second window that tasks were stalled",
+  ),
+  cpu_pressure_300s: z.number().optional().describe(
+    "Percentage of time over a 5 minute window that tasks were stalled",
+  ),
+  cpu_pressure_60s: z.number().optional().describe(
+    "Percentage of time over a 1 minute window that tasks were stalled",
+  ),
+  cpu_pressure_total_us: z.number().optional().describe(
+    "Total stall time (microseconds)",
+  ),
+  cpu_time_guest_ms: z.number().optional().describe(
+    "Time spent running a virtual CPU or guest OS (milliseconds)",
+  ),
+  cpu_time_guest_nice_ms: z.number().optional().describe(
+    "Time spent running a niced guest (milliseconds)",
+  ),
+  cpu_time_idle_ms: z.number().optional().describe(
+    "Time spent in idle state (milliseconds)",
+  ),
+  cpu_time_iowait_ms: z.number().optional().describe(
+    "Time spent wait for I/O to complete (milliseconds)",
+  ),
+  cpu_time_irq_ms: z.number().optional().describe(
+    "Time spent servicing interrupts (milliseconds)",
+  ),
+  cpu_time_nice_ms: z.number().optional().describe(
+    "Time spent in low-priority user mode (milliseconds)",
+  ),
+  cpu_time_softirq_ms: z.number().optional().describe(
+    "Time spent servicing softirqs (milliseconds)",
+  ),
+  cpu_time_steal_ms: z.number().optional().describe(
+    "Time stolen (milliseconds)",
+  ),
+  cpu_time_system_ms: z.number().optional().describe(
+    "Time spent in system mode (milliseconds)",
+  ),
+  cpu_time_user_ms: z.number().optional().describe(
+    "Time spent in user mode (milliseconds)",
+  ),
+  delta: z.number().optional().describe(
+    "Number of network operations applied during state transition",
+  ),
+  dhcp_leases: z.array(z.unknown()).optional(),
+  disks: z.array(z.unknown()).optional(),
+  epsilon: z.number().optional().describe(
+    "Simulated number of network operations applied during state transition",
+  ),
+  ha_state: z.string().optional().describe("Name of high availability state"),
+  ha_value: z.number().optional().describe(
+    "Numeric value associated with high availability state (0 = disabled, 1 = active, 2 = standby, 3 =...",
+  ),
+  interfaces: z.array(z.unknown()).optional(),
+  io_pressure_full_10s: z.number().optional().describe(
+    "Percentage of time over a 10 second window that all tasks were stalled",
+  ),
+  io_pressure_full_300s: z.number().optional().describe(
+    "Percentage of time over a 5 minute window that all tasks were stalled",
+  ),
+  io_pressure_full_60s: z.number().optional().describe(
+    "Percentage of time over a 1 minute window that all tasks were stalled",
+  ),
+  io_pressure_full_total_us: z.number().optional().describe(
+    "Total stall time (microseconds)",
+  ),
+  io_pressure_some_10s: z.number().optional().describe(
+    "Percentage of time over a 10 second window that some tasks were stalled",
+  ),
+  io_pressure_some_300s: z.number().optional().describe(
+    "Percentage of time over a 3 minute window that some tasks were stalled",
+  ),
+  io_pressure_some_60s: z.number().optional().describe(
+    "Percentage of time over a 1 minute window that some tasks were stalled",
+  ),
+  io_pressure_some_total_us: z.number().optional().describe(
+    "Total stall time (microseconds)",
+  ),
+  kernel_btime: z.number().optional().describe(
+    "Boot time (seconds since Unix epoch)",
+  ),
+  kernel_ctxt: z.number().optional().describe(
+    "Number of context switches that the system underwent",
+  ),
+  kernel_processes: z.number().optional().describe(
+    "Number of forks since boot",
+  ),
+  kernel_processes_blocked: z.number().optional().describe(
+    "Number of processes blocked waiting for I/O",
+  ),
+  kernel_processes_running: z.number().optional().describe(
+    "Number of processes in runnable state",
+  ),
+  load_average_15m: z.number().optional().describe(
+    "The fifteen-minute load average",
+  ),
+  load_average_1m: z.number().optional().describe(
+    "The one-minute load average",
+  ),
+  load_average_5m: z.number().optional().describe(
+    "The five-minute load average",
+  ),
+  load_average_cur: z.number().optional().describe(
+    "Number of currently runnable kernel scheduling entities",
+  ),
+  load_average_max: z.number().optional().describe(
+    "Number of kernel scheduling entities that currently exist on the system",
+  ),
+  memory_active_bytes: z.number().optional().describe(
+    "Memory that has been used more recently",
+  ),
+  memory_anon_hugepages_bytes: z.number().optional().describe(
+    "Non-file backed huge pages mapped into user-space page tables",
+  ),
+  memory_anon_pages_bytes: z.number().optional().describe(
+    "Non-file backed pages mapped into user-space page tables",
+  ),
+  memory_available_bytes: z.number().optional().describe(
+    "Estimate of how much memory is available for starting new applications",
+  ),
+  memory_bounce_bytes: z.number().optional().describe(
+    "Memory used for block device bounce buffers",
+  ),
+  memory_buffers_bytes: z.number().optional().describe(
+    "Relatively temporary storage for raw disk blocks",
+  ),
+  memory_cached_bytes: z.number().optional().describe(
+    "In-memory cache for files read from the disk",
+  ),
+  memory_cma_free_bytes: z.number().optional().describe(
+    "Free CMA (Contiguous Memory Allocator) pages",
+  ),
+  memory_cma_total_bytes: z.number().optional().describe(
+    "Total CMA (Contiguous Memory Allocator) pages",
+  ),
+  memory_commit_limit_bytes: z.number().optional().describe(
+    "Total amount of memory currently available to be allocated on the system",
+  ),
+  memory_committed_as_bytes: z.number().optional().describe(
+    "Amount of memory presently allocated on the system",
+  ),
+  memory_dirty_bytes: z.number().optional().describe(
+    "Memory which is waiting to get written back to the disk",
+  ),
+  memory_free_bytes: z.number().optional().describe(
+    "The sum of LowFree and HighFree",
+  ),
+  memory_high_free_bytes: z.number().optional().describe(
+    "Amount of free highmem",
+  ),
+  memory_high_total_bytes: z.number().optional().describe(
+    "Total amount of highmem",
+  ),
+  memory_hugepages_free: z.number().optional().describe(
+    "The number of huge pages in the pool that are not yet allocated",
+  ),
+  memory_hugepages_rsvd: z.number().optional().describe(
+    "Number of huge pages for which a commitment has been made, but no allocation has yet been made",
+  ),
+  memory_hugepages_surp: z.number().optional().describe(
+    "Number of huge pages in the pool above the threshold",
+  ),
+  memory_hugepages_total: z.number().optional().describe(
+    "The size of the pool of huge pages",
+  ),
+  memory_hugepagesize_bytes: z.number().optional().describe(
+    "The size of huge pages",
+  ),
+  memory_inactive_bytes: z.number().optional().describe(
+    "Memory which has been less recently used",
+  ),
+  memory_k_reclaimable_bytes: z.number().optional().describe(
+    "Kernel allocations that the kernel will attempt to reclaim under memory pressure",
+  ),
+  memory_kernel_stack_bytes: z.number().optional().describe(
+    "Amount of memory allocated to kernel stacks",
+  ),
+  memory_low_free_bytes: z.number().optional().describe(
+    "Amount of free lowmem",
+  ),
+  memory_low_total_bytes: z.number().optional().describe(
+    "Total amount of lowmem",
+  ),
+  memory_mapped_bytes: z.number().optional().describe(
+    "Files which have been mapped into memory",
+  ),
+  memory_page_tables_bytes: z.number().optional().describe(
+    "Amount of memory dedicated to the lowest level of page tables",
+  ),
+  memory_per_cpu_bytes: z.number().optional().describe(
+    "Memory allocated to the per-cpu alloctor used to back per-cpu allocations",
+  ),
+  memory_pressure_full_10s: z.number().optional().describe(
+    "Percentage of time over a 10 second window that all tasks were stalled",
+  ),
+  memory_pressure_full_300s: z.number().optional().describe(
+    "Percentage of time over a 5 minute window that all tasks were stalled",
+  ),
+  memory_pressure_full_60s: z.number().optional().describe(
+    "Percentage of time over a 1 minute window that all tasks were stalled",
+  ),
+  memory_pressure_full_total_us: z.number().optional().describe(
+    "Total stall time (microseconds)",
+  ),
+  memory_pressure_some_10s: z.number().optional().describe(
+    "Percentage of time over a 10 second window that some tasks were stalled",
+  ),
+  memory_pressure_some_300s: z.number().optional().describe(
+    "Percentage of time over a 5 minute window that some tasks were stalled",
+  ),
+  memory_pressure_some_60s: z.number().optional().describe(
+    "Percentage of time over a 1 minute window that some tasks were stalled",
+  ),
+  memory_pressure_some_total_us: z.number().optional().describe(
+    "Total stall time (microseconds)",
+  ),
+  memory_s_reclaimable_bytes: z.number().optional().describe(
+    "Part of slab that can be reclaimed on memory pressure",
+  ),
+  memory_s_unreclaim_bytes: z.number().optional().describe(
+    "Part of slab that cannot be reclaimed on memory pressure",
+  ),
+  memory_secondary_page_tables_bytes: z.number().optional().describe(
+    "Amount of memory dedicated to the lowest level of page tables",
+  ),
+  memory_shmem_bytes: z.number().optional().describe(
+    "Amount of memory consumed by tmpfs",
+  ),
+  memory_shmem_hugepages_bytes: z.number().optional().describe(
+    "Memory used by shmem and tmpfs, allocated with huge pages",
+  ),
+  memory_shmem_pmd_mapped_bytes: z.number().optional().describe(
+    "Shared memory mapped into user space with huge pages",
+  ),
+  memory_slab_bytes: z.number().optional().describe(
+    "In-kernel data structures cache",
+  ),
+  memory_swap_cached_bytes: z.number().optional().describe(
+    "Memory swapped out and back in while still in swap file",
+  ),
+  memory_swap_free_bytes: z.number().optional().describe(
+    "Amount of swap space that is currently unused",
+  ),
+  memory_swap_total_bytes: z.number().optional().describe(
+    "Total amount of swap space available",
+  ),
+  memory_total_bytes: z.number().optional().describe("Total usable RAM"),
+  memory_vmalloc_chunk_bytes: z.number().optional().describe(
+    "Largest contiguous block of vmalloc area which is free",
+  ),
+  memory_vmalloc_total_bytes: z.number().optional().describe(
+    "Total size of vmalloc memory area",
+  ),
+  memory_vmalloc_used_bytes: z.number().optional().describe(
+    "Amount of vmalloc area which is used",
+  ),
+  memory_writeback_bytes: z.number().optional().describe(
+    "Memory which is actively being written back to the disk",
+  ),
+  memory_writeback_tmp_bytes: z.number().optional().describe(
+    "Memory used by FUSE for temporary writeback buffers",
+  ),
+  memory_z_swap_bytes: z.number().optional().describe(
+    "Memory consumed by the zswap backend, compressed",
+  ),
+  memory_z_swapped_bytes: z.number().optional().describe(
+    "Amount of anonymous memory stored in zswap, uncompressed",
+  ),
+  mounts: z.array(z.unknown()).optional(),
+  netdevs: z.array(z.unknown()).optional(),
+  platform: z.string().optional().describe("Platform identifier"),
+  qdiscs: z.array(z.unknown()).optional(),
+  routes: z.array(z.unknown()).optional(),
+  site_id: z.string().optional().describe("Site identifier"),
+  snmp_icmp_in_addr_mask_reps: z.number().optional().describe(
+    "Number of ICMP Address Mask Reply messages received",
+  ),
+  snmp_icmp_in_addr_masks: z.number().optional().describe(
+    "Number of ICMP Address Mask Request messages received",
+  ),
+  snmp_icmp_in_csum_errors: z.number().optional().describe(
+    "Number of ICMP messages received with bad checksums",
+  ),
+  snmp_icmp_in_dest_unreachs: z.number().optional().describe(
+    "Number of ICMP Destination Unreachable messages received",
+  ),
+  snmp_icmp_in_echo_reps: z.number().optional().describe(
+    "Number of ICMP Echo Reply messages received",
+  ),
+  snmp_icmp_in_echos: z.number().optional().describe(
+    "Number of ICMP Echo (request) messages received",
+  ),
+  snmp_icmp_in_errors: z.number().optional().describe(
+    "Number of ICMP messages received with ICMP-specific errors",
+  ),
+  snmp_icmp_in_msgs: z.number().optional().describe(
+    "Number of ICMP messages received",
+  ),
+  snmp_icmp_in_parm_probs: z.number().optional().describe(
+    "Number of ICMP Parameter Problem messages received",
+  ),
+  snmp_icmp_in_redirects: z.number().optional().describe(
+    "Number of ICMP Redirect messages received",
+  ),
+  snmp_icmp_in_src_quenchs: z.number().optional().describe(
+    "Number of ICMP Source Quench messages received",
+  ),
+  snmp_icmp_in_time_excds: z.number().optional().describe(
+    "Number of ICMP Time Exceeded messages received",
+  ),
+  snmp_icmp_in_timestamp_reps: z.number().optional().describe(
+    "Number of ICMP Address Mask Request messages received",
+  ),
+  snmp_icmp_in_timestamps: z.number().optional().describe(
+    "Number of ICMP Timestamp (request) messages received",
+  ),
+  snmp_icmp_out_addr_mask_reps: z.number().optional().describe(
+    "Number of ICMP Address Mask Reply messages sent",
+  ),
+  snmp_icmp_out_addr_masks: z.number().optional().describe(
+    "Number of ICMP Address Mask Request messages sent",
+  ),
+  snmp_icmp_out_dest_unreachs: z.number().optional().describe(
+    "Number of ICMP Destination Unreachable messages sent",
+  ),
+  snmp_icmp_out_echo_reps: z.number().optional().describe(
+    "Number of ICMP Echo Reply messages sent",
+  ),
+  snmp_icmp_out_echos: z.number().optional().describe(
+    "Number of ICMP Echo (request) messages sent",
+  ),
+  snmp_icmp_out_errors: z.number().optional().describe(
+    "Number of ICMP messages which this entity did not send due to ICMP-specific errors",
+  ),
+  snmp_icmp_out_msgs: z.number().optional().describe(
+    "Number of ICMP messages attempted to send",
+  ),
+  snmp_icmp_out_parm_probs: z.number().optional().describe(
+    "Number of ICMP Parameter Problem messages sent",
+  ),
+  snmp_icmp_out_redirects: z.number().optional().describe(
+    "Number of ICMP Redirect messages sent",
+  ),
+  snmp_icmp_out_src_quenchs: z.number().optional().describe(
+    "Number of ICMP Source Quench messages sent",
+  ),
+  snmp_icmp_out_time_excds: z.number().optional().describe(
+    "Number of ICMP Time Exceeded messages sent",
+  ),
+  snmp_icmp_out_timestamp_reps: z.number().optional().describe(
+    "Number of ICMP Timestamp Reply messages sent",
+  ),
+  snmp_icmp_out_timestamps: z.number().optional().describe(
+    "Number of ICMP Timestamp (request) messages sent",
+  ),
+  snmp_ip_default_ttl: z.number().optional().describe(
+    "Default value of the Time-To-Live field of the IP header",
+  ),
+  snmp_ip_forw_datagrams: z.number().optional().describe(
+    "Number of datagrams forwarded to their final destination",
+  ),
+  snmp_ip_forwarding_enabled: z.boolean().optional().describe(
+    "Set when acting as an IP gateway",
+  ),
+  snmp_ip_frag_creates: z.number().optional().describe(
+    "Number of datagrams generated by fragmentation",
+  ),
+  snmp_ip_frag_fails: z.number().optional().describe(
+    "Number of datagrams discarded because fragmentation failed",
+  ),
+  snmp_ip_frag_oks: z.number().optional().describe(
+    "Number of datagrams successfully fragmented",
+  ),
+  snmp_ip_in_addr_errors: z.number().optional().describe(
+    "Number of input datagrams discarded due to errors in the IP address",
+  ),
+  snmp_ip_in_delivers: z.number().optional().describe(
+    "Number of input datagrams successfully delivered to IP user-protocols",
+  ),
+  snmp_ip_in_discards: z.number().optional().describe(
+    "Number of input datagrams otherwise discarded",
+  ),
+  snmp_ip_in_hdr_errors: z.number().optional().describe(
+    "Number of input datagrams discarded due to errors in the IP header",
+  ),
+  snmp_ip_in_receives: z.number().optional().describe(
+    "Number of input datagrams received from interfaces",
+  ),
+  snmp_ip_in_unknown_protos: z.number().optional().describe(
+    "Number of input datagrams discarded due unknown or unsupported protocol",
+  ),
+  snmp_ip_out_discards: z.number().optional().describe(
+    "Number of output datagrams otherwise discarded",
+  ),
+  snmp_ip_out_no_routes: z.number().optional().describe(
+    "Number of output datagrams discarded because no route matched",
+  ),
+  snmp_ip_out_requests: z.number().optional().describe(
+    "Number of datagrams supplied for transmission",
+  ),
+  snmp_ip_reasm_fails: z.number().optional().describe(
+    "Number of failures detected by the reassembly algorithm",
+  ),
+  snmp_ip_reasm_oks: z.number().optional().describe(
+    "Number of datagrams successfully reassembled",
+  ),
+  snmp_ip_reasm_reqds: z.number().optional().describe(
+    "Number of fragments received which needed to be reassembled",
+  ),
+  snmp_ip_reasm_timeout: z.number().optional().describe(
+    "Number of seconds fragments are held while awaiting reassembly",
+  ),
+  snmp_tcp_active_opens: z.number().optional().describe(
+    "Number of times TCP transitions to SYN-SENT from CLOSED",
+  ),
+  snmp_tcp_attempt_fails: z.number().optional().describe(
+    "Number of times TCP transitions to CLOSED from SYN-SENT or SYN-RCVD, plus transitions to LISTEN f...",
+  ),
+  snmp_tcp_curr_estab: z.number().optional().describe(
+    "Number of TCP connections in ESTABLISHED or CLOSE-WAIT",
+  ),
+  snmp_tcp_estab_resets: z.number().optional().describe(
+    "Number of times TCP transitions to CLOSED from ESTABLISHED or CLOSE-WAIT",
+  ),
+  snmp_tcp_in_csum_errors: z.number().optional().describe(
+    "Number of TCP segments received with checksum errors",
+  ),
+  snmp_tcp_in_errs: z.number().optional().describe(
+    "Number of TCP segments received in error",
+  ),
+  snmp_tcp_in_segs: z.number().optional().describe(
+    "Number of TCP segments received",
+  ),
+  snmp_tcp_max_conn: z.number().optional().describe(
+    "Limit on the total number of TCP connections",
+  ),
+  snmp_tcp_out_rsts: z.number().optional().describe(
+    "Number of TCP segments sent with RST flag",
+  ),
+  snmp_tcp_out_segs: z.number().optional().describe(
+    "Number of TCP segments sent",
+  ),
+  snmp_tcp_passive_opens: z.number().optional().describe(
+    "Number of times TCP transitions to SYN-RCVD from LISTEN",
+  ),
+  snmp_tcp_retrans_segs: z.number().optional().describe(
+    "Number of TCP segments retransmitted",
+  ),
+  snmp_tcp_rto_max: z.number().optional().describe(
+    "Maximum value permitted by a TCP implementation for the retransmission timeout (milliseconds)",
+  ),
+  snmp_tcp_rto_min: z.number().optional().describe(
+    "Minimum value permitted by a TCP implementation for the retransmission timeout (milliseconds)",
+  ),
+  snmp_udp_in_datagrams: z.number().optional().describe(
+    "Number of UDP datagrams delivered to UDP applications",
+  ),
+  snmp_udp_in_errors: z.number().optional().describe(
+    "Number of UDP datagrams failed to be delivered for reasons other than lack of application at the ...",
+  ),
+  snmp_udp_no_ports: z.number().optional().describe(
+    "Number of UDP datagrams received for which there was not application at the destination port",
+  ),
+  snmp_udp_out_datagrams: z.number().optional().describe(
+    "Number of UDP datagrams sent",
+  ),
+  system_boot_time_s: z.number().optional().describe(
+    "Boottime of the system (seconds since the Unix epoch)",
+  ),
+  t: z.number().optional().describe(
+    "Time the Snapshot was recorded (seconds since the Unix epoch)",
+  ),
+  thermals: z.array(z.unknown()).optional(),
+  tunnels: z.array(z.unknown()).optional(),
+  uptime_idle_ms: z.number().optional().describe(
+    "Sum of how much time each core has spent idle",
+  ),
+  uptime_total_ms: z.number().optional().describe(
+    "Uptime of the system, including time spent in suspend",
+  ),
+  v: z.string().optional().describe("Version"),
+}).passthrough();
+
 const ListGreTunnelsSchema = z.object({
   gre_tunnels: z.array(z.unknown()).optional(),
 }).passthrough();
@@ -1613,7 +2185,7 @@ const PatchWanSchema = z.object({
 /** Cloudflare Magic Transit — GRE tunnels, static routes, health checks, IPsec */
 export const model = {
   type: "@webframp/cloudflare/magic-transit",
-  version: "2026.11.26.1",
+  version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
 
   upgrades: [
@@ -1697,6 +2269,12 @@ export const model = {
     },
     {
       toVersion: "2026.11.26.1",
+      description:
+        "Regenerated by codegen; stored attributes unchanged, no migration required",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
       description:
         "Regenerated by codegen; stored attributes unchanged, no migration required",
       upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -2007,6 +2585,54 @@ export const model = {
     "mconn_connectors_edit": {
       description: "Edit Connector",
       schema: UpdateMconnConnectorsEditSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_interrupts_list": {
+      description: "List Interrupts",
+      schema: MconnConnectorInterruptsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "mconn_connector_interrupts_create": {
+      description: "Create Interrupt",
+      schema: MconnConnectorInterruptsCreateSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_telemetry_events_list": {
+      description: "List Events",
+      schema: MconnConnectorTelemetryEventsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_telemetry_events_latest_get": {
+      description: "Get latest Events",
+      schema: MconnConnectorTelemetryEventsLatestGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_telemetry_events_get": {
+      description: "Get Event",
+      schema: MconnConnectorTelemetryEventsGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_telemetry_snapshots_list": {
+      description: "List Snapshots",
+      schema: MconnConnectorTelemetrySnapshotsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_telemetry_snapshots_latest_get": {
+      description: "Get latest Snapshots",
+      schema: MconnConnectorTelemetrySnapshotsLatestGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "mconn_connector_telemetry_snapshots_get": {
+      description: "Get Snapshot",
+      schema: MconnConnectorTelemetrySnapshotsGetSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
@@ -5284,7 +5910,16 @@ export const model = {
     },
     update_multiple_interconnects: {
       description: "Update multiple interconnects",
-      arguments: z.object({}),
+      arguments: z.object({
+        body: z.object({}).passthrough().refine(
+          (b) =>
+            typeof b === "object" && b !== null &&
+            ["id"].every((k) => k in b),
+          {
+            message: "body requires id",
+          },
+        ),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -5301,7 +5936,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body = args;
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -5695,6 +6330,402 @@ export const model = {
         return { dataHandles: [] };
       },
     },
+    mconn_connector_interrupts_list: {
+      description: "List Interrupts",
+      arguments: z.object({
+        connector_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["connector_id", "page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/interrupts`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "mconn_connector_interrupts_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} mconn_connector_interrupts_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_interrupts_create: {
+      description: "Create Interrupt",
+      arguments: z.object({
+        connector_id: z.string(),
+        reboot: z.object({
+          purge: z.boolean().optional().default(false),
+        }).optional(),
+        restart: z.object({
+          purge: z.boolean().optional().default(false),
+        }).optional(),
+        shutdown: z.object({
+          purge: z.boolean().optional().default(false),
+        }).optional(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["connector_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/interrupts`,
+          body,
+        );
+
+        const created = result as { id?: unknown } | null | undefined;
+        const id = sanitizeInstanceName(
+          String(created?.id ?? String(args.connector_id)),
+        );
+        const handle = await context.writeResource(
+          "mconn_connector_interrupts_create",
+          id,
+          result,
+        );
+        context.logger.info("Created mconn_connector_interrupts_create {id}", {
+          id,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_telemetry_events_list: {
+      description: "List Events",
+      arguments: z.object({
+        connector_id: z.string(),
+        from: z.number().optional(),
+        to: z.number().optional(),
+        limit: z.number().optional(),
+        cursor: z.string().optional(),
+        k: z.string().optional().describe("Filter by event kind"),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const queryNames: Record<string, string> = {
+          "from": "from",
+          "to": "to",
+          "limit": "limit",
+          "cursor": "cursor",
+          "k": "k",
+        };
+        const queryParts: string[] = [];
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && k in queryNames) {
+            queryParts.push(
+              `${encodeURIComponent(queryNames[k])}=${
+                encodeURIComponent(String(v))
+              }`,
+            );
+          }
+        }
+        queryParts.sort();
+        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/telemetry/events${qs}`,
+        );
+
+        const handle = await context.writeResource(
+          "mconn_connector_telemetry_events_list",
+          sanitizeInstanceName(`${String(args.connector_id)}${querySuffix}`),
+          result,
+        );
+        context.logger.info(
+          "Fetched mconn_connector_telemetry_events_list",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_telemetry_events_latest_get: {
+      description: "Get latest Events",
+      arguments: z.object({
+        connector_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/telemetry/events/latest`,
+        );
+
+        const handle = await context.writeResource(
+          "mconn_connector_telemetry_events_latest_get",
+          sanitizeInstanceName(String(args.connector_id)),
+          result,
+        );
+        context.logger.info(
+          "Fetched mconn_connector_telemetry_events_latest_get",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_telemetry_events_get: {
+      description: "Get Event",
+      arguments: z.object({
+        connector_id: z.string(),
+        event_t: z.string(),
+        event_n: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/telemetry/events/${args.event_t}.${args.event_n}`,
+        );
+
+        const handle = await context.writeResource(
+          "mconn_connector_telemetry_events_get",
+          sanitizeInstanceName(String(args.event_n)),
+          result,
+        );
+        context.logger.info("Fetched mconn_connector_telemetry_events_get", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_telemetry_snapshots_list: {
+      description: "List Snapshots",
+      arguments: z.object({
+        connector_id: z.string(),
+        from: z.number().optional(),
+        to: z.number().optional(),
+        limit: z.number().optional(),
+        cursor: z.string().optional(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const queryNames: Record<string, string> = {
+          "from": "from",
+          "to": "to",
+          "limit": "limit",
+          "cursor": "cursor",
+        };
+        const queryParts: string[] = [];
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && k in queryNames) {
+            queryParts.push(
+              `${encodeURIComponent(queryNames[k])}=${
+                encodeURIComponent(String(v))
+              }`,
+            );
+          }
+        }
+        queryParts.sort();
+        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/telemetry/snapshots${qs}`,
+        );
+
+        const handle = await context.writeResource(
+          "mconn_connector_telemetry_snapshots_list",
+          sanitizeInstanceName(`${String(args.connector_id)}${querySuffix}`),
+          result,
+        );
+        context.logger.info(
+          "Fetched mconn_connector_telemetry_snapshots_list",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_telemetry_snapshots_latest_get: {
+      description: "Get latest Snapshots",
+      arguments: z.object({
+        connector_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/telemetry/snapshots/latest`,
+        );
+
+        const handle = await context.writeResource(
+          "mconn_connector_telemetry_snapshots_latest_get",
+          sanitizeInstanceName(String(args.connector_id)),
+          result,
+        );
+        context.logger.info(
+          "Fetched mconn_connector_telemetry_snapshots_latest_get",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    mconn_connector_telemetry_snapshots_get: {
+      description: "Get Snapshot",
+      arguments: z.object({
+        connector_id: z.string(),
+        snapshot_t: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/magic/connectors/${args.connector_id}/telemetry/snapshots/${args.snapshot_t}`,
+        );
+
+        const handle = await context.writeResource(
+          "mconn_connector_telemetry_snapshots_get",
+          sanitizeInstanceName(String(args.snapshot_t)),
+          result,
+        );
+        context.logger.info(
+          "Fetched mconn_connector_telemetry_snapshots_get",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
     list_gre_tunnels: {
       description: "List GRE tunnels",
       arguments: z.object({}),
@@ -5785,7 +6816,16 @@ export const model = {
     },
     update_multiple_gre_tunnels: {
       description: "Update multiple GRE tunnels",
-      arguments: z.object({}),
+      arguments: z.object({
+        body: z.object({}).passthrough().refine(
+          (b) =>
+            typeof b === "object" && b !== null &&
+            ["id"].every((k) => k in b),
+          {
+            message: "body requires id",
+          },
+        ),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -5802,7 +6842,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body = args;
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -6034,7 +7074,18 @@ export const model = {
     },
     update_multiple_ipsec_tunnels: {
       description: "Update multiple IPsec tunnels",
-      arguments: z.object({}),
+      arguments: z.object({
+        body: z.object({}).passthrough().refine(
+          (b) =>
+            typeof b === "object" && b !== null &&
+            ["id"].every((k) => k in b),
+          {
+            message: "body requires id",
+          },
+        ).describe(
+          "Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -6051,7 +7102,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body = args;
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -6075,7 +7126,9 @@ export const model = {
         validate_only: z.boolean().optional().describe(
           "If `true`, only run validation without persisting changes.",
         ),
-        psks: z.array(z.unknown()).describe("List of tunnel ID and PSK pairs."),
+        psks: z.array(z.unknown()).describe(
+          "List of tunnel ID and PSK pairs. Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -6117,9 +7170,19 @@ export const model = {
         // No id in the response and no path parameter to key on: name the
         // instance by a hash of the request, leaving out secret arguments.
         const secretArgs = new Set<string>(["psk"]);
-        const requestKey = Object.entries(args)
-          .filter(([k]) => !secretArgs.has(k))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const omitSecrets = (v: unknown): unknown =>
+          Array.isArray(v)
+            ? v.map(omitSecrets)
+            : v !== null && typeof v === "object"
+            ? Object.fromEntries(
+              Object.entries(v)
+                .filter(([k]) => !secretArgs.has(k))
+                .map(([k, x]) => [k, omitSecrets(x)]),
+            )
+            : v;
+        const requestKey = Object.entries(
+          omitSecrets(args) as Record<string, unknown>,
+        ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const created = result as { id?: unknown } | null | undefined;
         const id = sanitizeInstanceName(
           String(created?.id ?? await shortHash(JSON.stringify(requestKey))),

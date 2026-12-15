@@ -47,6 +47,21 @@ export interface TypeMapperOptions {
    * marks. Used for arguments, to tell the caller to pass a vault reference.
    */
   sensitiveHint?: string;
+  /**
+   * Keep the undeclared keys of every object that accepts them: a free-form
+   * `{ type: object }` with no properties, and an object whose
+   * `additionalProperties` allows more than it declares. Used for arguments,
+   * where the value is sent to the API as given.
+   */
+  keepAcceptedKeys?: boolean;
+  /**
+   * Make every object, at every depth, keep the keys it does not declare, and
+   * drop declared defaults. Used for the variants of a union body, where
+   * z.union picks the first variant that parses: a variant chosen for another
+   * shape's input must neither strip that input's keys nor add its own
+   * defaults to it. The API applies its defaults itself.
+   */
+  openObjects?: boolean;
 }
 
 type ResolvedOptions =
@@ -57,6 +72,8 @@ const DEFAULT_OPTIONS: ResolvedOptions = {
   indent: 2,
   maxDepth: 8,
   lenient: false,
+  keepAcceptedKeys: false,
+  openObjects: false,
 };
 
 /**
@@ -100,7 +117,12 @@ function schemaToZodInner(
     if (variants.length === 1) {
       return schemaToZod(variants[0], opts, depth + 1);
     }
-    const members = variants.map((v) => schemaToZod(v, opts, depth + 1));
+    // An argument union whose variants overlap keeps every key, at any depth,
+    // and adds no defaults; see unionStripsVariants.
+    const memberOpts = opts.keepAcceptedKeys && unionStripsVariants(variants)
+      ? { ...opts, openObjects: true }
+      : opts;
+    const members = variants.map((v) => schemaToZod(v, memberOpts, depth + 1));
     return `z.union([${members.join(", ")}])`;
   }
 
@@ -208,7 +230,13 @@ function objectToZod(
   }
 
   if (!schema.properties) {
-    return "z.object({})";
+    // An object that only composes others (`allOf: [{ $ref }]`) is not
+    // resolved this deep, so its fields are unknown here. A bare z.object({})
+    // would strip every key the caller passes, such as a registration's
+    // `contacts`; keep them instead.
+    return schema.allOf || opts.keepAcceptedKeys || opts.openObjects
+      ? "z.object({}).passthrough()"
+      : "z.object({})";
   }
 
   const required = opts.lenient
@@ -228,7 +256,7 @@ function objectToZod(
     }
 
     // Add .default() if the schema declares a default value
-    if (prop.default !== undefined) {
+    if (prop.default !== undefined && !opts.openObjects) {
       fieldType += `.default(${JSON.stringify(prop.default)})`;
     }
 
@@ -254,12 +282,17 @@ function objectToZod(
   }
 
   if (fields.length === 0) {
-    return "z.object({})";
+    return opts.keepAcceptedKeys || opts.openObjects
+      ? "z.object({}).passthrough()"
+      : "z.object({})";
   }
 
   // Skeleton objects (sensitivity.ts) declare only the path to a secret and
   // must keep every other key of the real value.
-  const loose = schema["x-swamp-loose"] ? ".passthrough()" : "";
+  const loose = schema["x-swamp-loose"] || opts.openObjects ||
+      (opts.keepAcceptedKeys && schema.additionalProperties)
+    ? ".passthrough()"
+    : "";
   return `z.object({\n${fields.join("\n")}\n${closingIndent}})${loose}`;
 }
 
@@ -287,4 +320,31 @@ function truncateDescription(desc: string): string {
   const oneLine = desc.replace(/\s+/g, " ").trim();
   if (oneLine.length <= 100) return oneLine;
   return oneLine.slice(0, 97) + "...";
+}
+
+/**
+ * True when some variant of a union body would win a later variant's input
+ * and strip its extra keys: every field the earlier one requires is a field of
+ * the later one, which declares fields the earlier one lacks, and no shared
+ * enum field (a discriminator such as `action`) tells them apart. A body of
+ * the later shape would then reach the API without its extra fields.
+ *
+ * Exported for the request-body union in method_classifier.ts and for direct
+ * unit testing.
+ */
+export function unionStripsVariants(variants: SchemaObject[]): boolean {
+  const keys = variants.map((v) => Object.keys(v.properties ?? {}));
+  const discriminated = (a: SchemaObject, b: SchemaObject) =>
+    Object.entries(a.properties ?? {}).some(([k, pa]) => {
+      const pb = b.properties?.[k];
+      return pa.enum !== undefined && pb?.enum !== undefined &&
+        !pa.enum.some((v) => pb.enum!.includes(v));
+    });
+  return variants.some((earlier, i) =>
+    variants.slice(i + 1).some((later, d) =>
+      (earlier.required ?? []).every((k) => keys[i + 1 + d].includes(k)) &&
+      keys[i + 1 + d].some((k) => !keys[i].includes(k)) &&
+      !discriminated(earlier, later)
+    )
+  );
 }

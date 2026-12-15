@@ -47,6 +47,7 @@ Deno.test("queues model: has expected methods", () => {
   assertExists(model.methods.create_queues_pull_messages);
   assertExists(model.methods.create_queues_purge_messages);
   assertExists(model.methods.get_metrics);
+  assertExists(model.methods.queues_purge_get);
   assertExists(model.methods.create_queues_purge);
 });
 
@@ -67,6 +68,7 @@ Deno.test("queues model: has expected resources", () => {
   assertExists(model.resources["queues_pull_messages"]);
   assertExists(model.resources["queues_purge_messages"]);
   assertExists(model.resources["metrics"]);
+  assertExists(model.resources["queues_purge_get"]);
   assertExists(model.resources["queues_purge"]);
 });
 

@@ -18,6 +18,7 @@ import type { ServiceConfig } from "../config.ts";
 import {
   annotateSensitive,
   collectInputSecretNames,
+  markOpaqueInputSecrets,
   prepareResponseSchema,
   type ResponseSecrets,
 } from "./sensitivity.ts";
@@ -62,6 +63,20 @@ export interface GroupedOperation {
    * and query params). Drives the README's secret-handling notes.
    */
   inputSecrets?: string[];
+  /**
+   * Values marked sensitive as a whole because the secrets they hold cannot
+   * be marked one by one, keyed by their argument path (`origin`, or
+   * `body.origin` inside a `body` argument), each with the names of those
+   * secrets. The README tells the caller to pass that value from a vault.
+   */
+  inputSecretArgs?: Record<string, string[]>;
+  /**
+   * The secret names the README lists on their own: those not inside a value
+   * marked whole. Defaults to inputSecrets.
+   */
+  inputSecretsOutsideArgs?: string[];
+  /** Whether the spec marks the request body as required. */
+  requestBodyRequired?: boolean;
   /**
    * Where the secrets in the response sit and how the generated method keeps
    * them out of plaintext storage (see sensitivity.ts).
@@ -133,8 +148,125 @@ export function groupOperations(
     }
   }
 
+  for (const group of groups.values()) markFieldlessSecretBodies(group);
+
   // Filter out services with no operations
   return Array.from(groups.values()).filter((g) => g.operations.length > 0);
+}
+
+/**
+ * Copy `readOnly` onto a body's `id` when the schema says so only indirectly:
+ * through a `$ref` to a read-only identifier, or an `allOf` member that is
+ * read-only. The arguments schema can then tell a server-assigned id, which
+ * it leaves out, from one the caller chooses.
+ *
+ * Exported for direct unit testing.
+ */
+export function readOnlyIds(
+  spec: OpenAPISpec,
+  body: SchemaObject,
+): SchemaObject {
+  const id = body.properties?.id;
+  if (!id || id.readOnly || !isReadOnly(spec, id)) return body;
+  return {
+    ...body,
+    properties: { ...body.properties, id: { ...id, readOnly: true } },
+  };
+}
+
+function isReadOnly(spec: OpenAPISpec, s: SchemaObject, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (s.readOnly) return true;
+  if (s.$ref) {
+    try {
+      return isReadOnly(spec, resolveRef(spec, s.$ref), depth + 1);
+    } catch {
+      return false;
+    }
+  }
+  return (s.allOf ?? []).some((part) => isReadOnly(spec, part, depth + 1));
+}
+
+/**
+ * True when the request body is sent whole from a `body` argument: a union of
+ * shapes, or an object that declares no fields of its own but accepts some (a
+ * free-form object or a map). Spreading such a body's fields into arguments
+ * would leave none, so every key the caller passes would be dropped. A closed
+ * empty object (`additionalProperties: false`) accepts no keys and is not
+ * sent whole.
+ *
+ * Exported for direct unit testing.
+ */
+export function sendsWholeBody(body: SchemaObject | undefined): boolean {
+  if (!body || body.type === "array") return false;
+  if (body.oneOf) return true;
+  if (body.properties && Object.keys(body.properties).length > 0) return false;
+  if (body.additionalProperties === false) return false;
+  return body.type === "object" || body.additionalProperties !== undefined;
+}
+
+/**
+ * Mark a field-less body sensitive when it writes the same objects as a
+ * sibling that names secrets: a request to the same path, or to one item
+ * under it (`PUT /ipsec_tunnels` beside `POST /ipsec_tunnels` and
+ * `PUT /ipsec_tunnels/{id}`, which take a `psk`). The body declares no fields,
+ * so nothing inside it can be marked; swamp redacts it whole instead.
+ *
+ * Exported for direct unit testing.
+ */
+export function markFieldlessSecretBodies(group: ServiceGroup): void {
+  // The secrets each operation's own request body takes, read before any body
+  // is marked so the result does not depend on the order of operations. Query
+  // parameter secrets and bodiless requests (a GET) say nothing about a body.
+  const bodySecrets = new Map(
+    group.operations.map((o) => {
+      const query = new Set(o.queryParams.map((p) => p.name));
+      return [
+        o,
+        o.requestBody
+          ? (o.inputSecrets ?? []).filter((n) => !query.has(n))
+          : [],
+      ];
+    }),
+  );
+  for (const op of group.operations) {
+    const body = op.requestBody;
+    if (!body || body.oneOf || !sendsWholeBody(body)) continue;
+    if (body["x-swamp-sensitive"]) continue;
+    // One path parameter segment under this path: `<path>/{id}`.
+    const isItem = (path: string) => {
+      const rest = path.startsWith(`${op.path}/`)
+        ? path.slice(op.path.length + 1)
+        : "";
+      return /^\{[^/{}]+\}$/.test(rest);
+    };
+    const secrets = new Set<string>();
+    for (const sibling of group.operations) {
+      if (sibling === op) continue;
+      if (sibling.path !== op.path && !isItem(sibling.path)) continue;
+      for (const s of bodySecrets.get(sibling) ?? []) secrets.add(s);
+    }
+    if (secrets.size === 0) continue;
+    const names = [...secrets].sort();
+    op.requestBody = { ...body, "x-swamp-sensitive": true };
+    op.inputSecrets = [...new Set([...(op.inputSecrets ?? []), ...names])]
+      .sort();
+    op.inputSecretArgs = { ...op.inputSecretArgs, body: names };
+    op.inputSecretsOutsideArgs = (op.inputSecretsOutsideArgs ??
+      op.inputSecrets).filter((n) => !secrets.has(n));
+  }
+}
+
+/**
+ * True when `path` is `prefix` or lies under it, matching whole path segments
+ * only. A plain string prefix would let `/accounts/{account_id}/registrar`
+ * claim `/accounts/{account_id}/registrar-sandbox/...` as well.
+ *
+ * Exported for direct unit testing.
+ */
+export function pathHasPrefix(path: string, prefix: string): boolean {
+  const base = prefix.replace(/\/+$/, "");
+  return path === base || path.startsWith(`${base}/`);
 }
 
 /** Determine which service a path belongs to */
@@ -145,12 +277,16 @@ function findService(
 ): ServiceConfig | null {
   for (const service of services) {
     // Check exclusions first
-    if (service.excludePaths?.some((ex) => path.startsWith(ex))) {
+    if (service.excludePaths?.some((ex) => pathHasPrefix(path, ex))) {
       continue;
     }
 
     // Check path prefix match
-    if (service.pathPrefixes.some((prefix) => path.startsWith(prefix))) {
+    const prefixes = [
+      ...service.pathPrefixes,
+      ...(service.variantPathPrefixes ?? []),
+    ];
+    if (prefixes.some((prefix) => pathHasPrefix(path, prefix))) {
       return service;
     }
 
@@ -280,7 +416,12 @@ function extractOperation(
   if (operation.requestBody?.content) {
     const jsonContent = operation.requestBody.content["application/json"];
     if (jsonContent?.schema) {
-      requestBody = resolveSchema(spec, jsonContent.schema);
+      requestBody = readOnlyIds(
+        spec,
+        anyOfBodyAsOneOf(
+          unwrapEnvelopeBody(spec, resolveSchema(spec, jsonContent.schema)),
+        ),
+      );
     }
   }
 
@@ -298,7 +439,42 @@ function extractOperation(
   // the response schema so swamp can move its secrets into a vault.
   annotateSensitive(spec, requestBody);
   for (const p of queryParams) annotateSensitive(spec, p.schema);
+  // Collected before an opaque argument is marked whole, so the names are the
+  // secrets themselves (`psk`, not the `psks` list holding them): the README
+  // lists them, and the instance-name hash leaves out only those leaves.
   const inputSecrets = collectInputSecretNames(spec, requestBody, queryParams);
+  const inputSecretArgs: Record<string, string[]> = {};
+  const argRoot = sendsWholeBody(requestBody) ? ["body"] : [];
+  const marked = markOpaqueInputSecrets(spec, requestBody, (at, secrets) => {
+    const key = [...argRoot, ...at].join(".");
+    inputSecretArgs[key] = [
+      ...new Set([...(inputSecretArgs[key] ?? []), ...secrets]),
+    ].sort();
+  });
+  // Walked again once marked: a marked value hides its own secrets, so what
+  // remains are the secrets outside every such value.
+  const markedKeys = new Set(
+    Object.keys(inputSecretArgs).map((k) => k.split(".").pop()!),
+  );
+  const outside = marked === requestBody
+    ? undefined
+    : collectInputSecretNames(spec, marked, queryParams).filter((n) =>
+      !markedKeys.has(n)
+    );
+  requestBody = marked;
+  if (
+    requestBody && typeof requestBody.additionalProperties === "object" &&
+    requestBody.additionalProperties.$ref
+  ) {
+    // A map body's value schema, so the type mapper can type its entries.
+    requestBody = {
+      ...requestBody,
+      additionalProperties: resolveSchema(
+        spec,
+        requestBody.additionalProperties,
+      ),
+    };
+  }
   const prepared = prepareResponseSchema(spec, responseSchema, isCollection);
 
   return {
@@ -317,6 +493,9 @@ function extractOperation(
     deprecated: operation.deprecated ?? false,
     tags: operation.tags ?? [],
     inputSecrets,
+    ...(Object.keys(inputSecretArgs).length > 0 ? { inputSecretArgs } : {}),
+    ...(outside ? { inputSecretsOutsideArgs: outside } : {}),
+    ...(operation.requestBody?.required ? { requestBodyRequired: true } : {}),
     responseSecrets: prepared.secrets,
   };
 }
@@ -382,6 +561,42 @@ function extractResponseSchema(
   }
 
   return { responseSchema, isCollection, hasSuccessResponseBody: true };
+}
+
+/** The fields of Cloudflare's response envelope. */
+const ENVELOPE_FIELDS = ["success", "errors", "messages", "result"];
+
+/**
+ * A request body the spec declares as a whole response envelope (`success`,
+ * `errors`, `messages`, `result`), as Cloudflare does for the Workers
+ * environment-settings PATCH, is the `result` schema: that is what the API
+ * reads. Generating from the envelope would make the envelope fields the
+ * method's arguments and leave the real settings unreachable.
+ *
+ * Exported for direct unit testing.
+ */
+export function unwrapEnvelopeBody(
+  spec: OpenAPISpec,
+  body: SchemaObject,
+): SchemaObject {
+  const props = body.properties;
+  if (!props || !ENVELOPE_FIELDS.every((f) => f in props)) return body;
+  return resolveSchema(spec, props.result);
+}
+
+/**
+ * A body that is only an `anyOf` of variants (Access applications and
+ * identity providers) is generated as the `oneOf` union it amounts to for a
+ * request. Without this it has no properties to declare, its arguments schema
+ * is an empty z.object, and every key the caller passes is stripped, so the
+ * method sends `{}`.
+ *
+ * Exported for direct unit testing.
+ */
+export function anyOfBodyAsOneOf(body: SchemaObject): SchemaObject {
+  if (!body.anyOf || body.oneOf || body.properties) return body;
+  const { anyOf, ...rest } = body;
+  return { ...rest, oneOf: anyOf };
 }
 
 /**

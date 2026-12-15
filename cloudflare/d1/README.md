@@ -47,6 +47,7 @@ swamp model create @webframp/cloudflare/d1 cf-d1 \
 | `d1_raw_database_query`         | Raw D1 Database query                              |
 | `get_bookmark`                  | Get D1 database bookmark                           |
 | `d1_time_travel_restore`        | Restore D1 Database to a bookmark or point in time |
+| `d1_undelete_database`          | Undelete D1 Database                               |
 | `list_insights_databases`       | List D1 Databases by Usage                         |
 | `list_insights_queries`         | List Top D1 Queries                                |
 | `list_insights_recommendations` | List D1 Index Recommendations                      |

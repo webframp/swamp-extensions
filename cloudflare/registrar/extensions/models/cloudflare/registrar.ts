@@ -28,15 +28,21 @@ const GlobalArgsSchema = z.object({
   accountId: z.string().describe("Cloudflare account ID"),
 });
 
-const CreateSandboxRegistrarDomainDiscoveryCheckSchema = z.object({
+const CreateRegistrarDomainDiscoveryCheckSchema = z.object({
   domains: z.array(z.unknown()).optional().describe(
     "Array of domain availability results. Results for unsupported extensions contain `registrable: fa...",
   ),
 }).passthrough();
 
-const GetSandboxRegistrarDomainDiscoverySearchSchema = z.object({
+const GetRegistrarDomainDiscoverySearchSchema = z.object({
   domains: z.array(z.unknown()).optional().describe(
     "Lists domain suggestions in relevance order. An empty array indicates that the search criteria ma...",
+  ),
+}).passthrough();
+
+const CreateRegistrarDomainDiscoveryTransferCheckSchema = z.object({
+  domains: z.record(z.string(), z.unknown()).optional().describe(
+    "Maps domain names to transfer eligibility results. Each value contains `name`, `transferable`, an...",
   ),
 }).passthrough();
 
@@ -78,6 +84,48 @@ const GetSchema = z.object({
   ),
 }).passthrough();
 
+const RegistrarDomainRegistrationListItemSchema = z.object({
+  auto_renew: z.boolean().optional().describe(
+    "Whether automatic renewal occurs before expiration.",
+  ),
+  created_at: z.string().optional().describe(
+    "When the domain was registered. Present when the registration resource exists.",
+  ),
+  domain_name: z.unknown().optional(),
+  expires_at: z.string().nullable().optional().describe(
+    "When the domain registration expires. Ready registrations include this value; only `registration_...",
+  ),
+  locked: z.boolean().optional().describe(
+    "Whether the domain is locked for transfer.",
+  ),
+  privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+    "Current WHOIS privacy mode for the registration.",
+  ),
+  status: z.enum([
+    "active",
+    "registration_pending",
+    "transfer_pending",
+    "expired",
+    "suspended",
+    "redemption_period",
+    "pending_delete",
+  ]).optional().describe(
+    "Current registration status. - `active`: The domain operates with an active registration. - `regi...",
+  ),
+}).passthrough();
+
+const RegistrarDomainRegistrationListSchema = z.object({
+  items: z.array(RegistrarDomainRegistrationListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 const CreateSchema = z.object({
   completed: z.boolean().optional().describe(
     "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
@@ -86,7 +134,7 @@ const CreateSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -101,6 +149,36 @@ const CreateSchema = z.object({
   updated_at: z.string().optional(),
 }).passthrough();
 
+const RegistrarDomainRegistrationGetSchema = z.object({
+  auto_renew: z.boolean().optional().describe(
+    "Whether automatic renewal occurs before expiration.",
+  ),
+  created_at: z.string().optional().describe(
+    "When the domain was registered. Present when the registration resource exists.",
+  ),
+  domain_name: z.unknown().optional(),
+  expires_at: z.string().nullable().optional().describe(
+    "When the domain registration expires. Ready registrations include this value; only `registration_...",
+  ),
+  locked: z.boolean().optional().describe(
+    "Whether the domain is locked for transfer.",
+  ),
+  privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+    "Current WHOIS privacy mode for the registration.",
+  ),
+  status: z.enum([
+    "active",
+    "registration_pending",
+    "transfer_pending",
+    "expired",
+    "suspended",
+    "redemption_period",
+    "pending_delete",
+  ]).optional().describe(
+    "Current registration status. - `active`: The domain operates with an active registration. - `regi...",
+  ),
+}).passthrough();
+
 const UpdateSchema = z.object({
   completed: z.boolean().optional().describe(
     "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
@@ -109,7 +187,7 @@ const UpdateSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -132,7 +210,30 @@ const GetStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
+  links: z.unknown().optional(),
+  state: z.enum([
+    "pending",
+    "in_progress",
+    "action_required",
+    "blocked",
+    "succeeded",
+    "failed",
+  ]).optional().describe(
+    "Describes the workflow lifecycle state. - `pending`: The workflow awaits processing. - `in_progre...",
+  ),
+  updated_at: z.string().optional(),
+}).passthrough();
+
+const RegistrarDomainTransferGetStatusSchema = z.object({
+  completed: z.boolean().optional().describe(
+    "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
+  ),
+  context: z.record(z.string(), z.unknown()).optional().describe(
+    "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
+  ),
+  created_at: z.string().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -155,7 +256,7 @@ const GetUpdateStatusSchema = z.object({
     "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
   ),
   created_at: z.string().optional(),
-  error: z.object({}).nullable().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
   links: z.unknown().optional(),
   state: z.enum([
     "pending",
@@ -170,22 +271,218 @@ const GetUpdateStatusSchema = z.object({
   updated_at: z.string().optional(),
 }).passthrough();
 
-const CreateRegistrarDomainDiscoveryCheckSchema = z.object({
+const CreateSandboxRegistrarDomainDiscoveryCheckSchema = z.object({
   domains: z.array(z.unknown()).optional().describe(
     "Array of domain availability results. Results for unsupported extensions contain `registrable: fa...",
   ),
 }).passthrough();
 
-const GetRegistrarDomainDiscoverySearchSchema = z.object({
+const GetSandboxRegistrarDomainDiscoverySearchSchema = z.object({
   domains: z.array(z.unknown()).optional().describe(
     "Lists domain suggestions in relevance order. An empty array indicates that the search criteria ma...",
   ),
 }).passthrough();
 
-const CreateRegistrarDomainDiscoveryTransferCheckSchema = z.object({
-  domains: z.record(z.string(), z.unknown()).optional().describe(
-    "Maps domain names to transfer eligibility results. Each value contains `name`, `transferable`, an...",
+const SandboxRegistrarExtensionListItemSchema = z.object({
+  metadata: z.object({
+    name: z.string().optional(),
+    tld: z.string().optional(),
+  }).optional().describe("Extension metadata."),
+  registration_schema: z.object({}).optional().describe(
+    "JSON Schema describing the expected input structure for registration operations on this extension.",
   ),
+  transfer_schema: z.object({}).optional().describe(
+    "JSON Schema describing the expected input structure for transfer operations on this extension.",
+  ),
+}).passthrough();
+
+const SandboxRegistrarExtensionListSchema = z.object({
+  items: z.array(SandboxRegistrarExtensionListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const SandboxRegistrarExtensionGetSchema = z.object({
+  metadata: z.object({
+    name: z.string().optional(),
+    tld: z.string().optional(),
+  }).optional().describe("Extension metadata."),
+  registration_schema: z.object({}).optional().describe(
+    "JSON Schema describing the expected input structure for registration operations on this extension.",
+  ),
+  transfer_schema: z.object({}).optional().describe(
+    "JSON Schema describing the expected input structure for transfer operations on this extension.",
+  ),
+}).passthrough();
+
+const SandboxRegistrarDomainRegistrationListItemSchema = z.object({
+  auto_renew: z.boolean().optional().describe(
+    "Whether automatic renewal occurs before expiration.",
+  ),
+  created_at: z.string().optional().describe(
+    "When the domain was registered. Present when the registration resource exists.",
+  ),
+  domain_name: z.unknown().optional(),
+  expires_at: z.string().nullable().optional().describe(
+    "When the domain registration expires. Ready registrations include this value; only `registration_...",
+  ),
+  locked: z.boolean().optional().describe(
+    "Whether the domain is locked for transfer.",
+  ),
+  privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+    "Current WHOIS privacy mode for the registration.",
+  ),
+  status: z.enum([
+    "active",
+    "registration_pending",
+    "transfer_pending",
+    "expired",
+    "suspended",
+    "redemption_period",
+    "pending_delete",
+  ]).optional().describe(
+    "Current registration status. - `active`: The domain operates with an active registration. - `regi...",
+  ),
+}).passthrough();
+
+const SandboxRegistrarDomainRegistrationListSchema = z.object({
+  items: z.array(SandboxRegistrarDomainRegistrationListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const SandboxRegistrarDomainRegistrationCreateSchema = z.object({
+  completed: z.boolean().optional().describe(
+    "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
+  ),
+  context: z.record(z.string(), z.unknown()).optional().describe(
+    "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
+  ),
+  created_at: z.string().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
+  links: z.unknown().optional(),
+  state: z.enum([
+    "pending",
+    "in_progress",
+    "action_required",
+    "blocked",
+    "succeeded",
+    "failed",
+  ]).optional().describe(
+    "Describes the workflow lifecycle state. - `pending`: The workflow awaits processing. - `in_progre...",
+  ),
+  updated_at: z.string().optional(),
+}).passthrough();
+
+const SandboxRegistrarDomainRegistrationGetSchema = z.object({
+  auto_renew: z.boolean().optional().describe(
+    "Whether automatic renewal occurs before expiration.",
+  ),
+  created_at: z.string().optional().describe(
+    "When the domain was registered. Present when the registration resource exists.",
+  ),
+  domain_name: z.unknown().optional(),
+  expires_at: z.string().nullable().optional().describe(
+    "When the domain registration expires. Ready registrations include this value; only `registration_...",
+  ),
+  locked: z.boolean().optional().describe(
+    "Whether the domain is locked for transfer.",
+  ),
+  privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+    "Current WHOIS privacy mode for the registration.",
+  ),
+  status: z.enum([
+    "active",
+    "registration_pending",
+    "transfer_pending",
+    "expired",
+    "suspended",
+    "redemption_period",
+    "pending_delete",
+  ]).optional().describe(
+    "Current registration status. - `active`: The domain operates with an active registration. - `regi...",
+  ),
+}).passthrough();
+
+const SandboxRegistrarDomainRegistrationUpdateSchema = z.object({
+  completed: z.boolean().optional().describe(
+    "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
+  ),
+  context: z.record(z.string(), z.unknown()).optional().describe(
+    "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
+  ),
+  created_at: z.string().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
+  links: z.unknown().optional(),
+  state: z.enum([
+    "pending",
+    "in_progress",
+    "action_required",
+    "blocked",
+    "succeeded",
+    "failed",
+  ]).optional().describe(
+    "Describes the workflow lifecycle state. - `pending`: The workflow awaits processing. - `in_progre...",
+  ),
+  updated_at: z.string().optional(),
+}).passthrough();
+
+const SandboxRegistrarDomainRegistrationGetStatusSchema = z.object({
+  completed: z.boolean().optional().describe(
+    "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
+  ),
+  context: z.record(z.string(), z.unknown()).optional().describe(
+    "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
+  ),
+  created_at: z.string().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
+  links: z.unknown().optional(),
+  state: z.enum([
+    "pending",
+    "in_progress",
+    "action_required",
+    "blocked",
+    "succeeded",
+    "failed",
+  ]).optional().describe(
+    "Describes the workflow lifecycle state. - `pending`: The workflow awaits processing. - `in_progre...",
+  ),
+  updated_at: z.string().optional(),
+}).passthrough();
+
+const SandboxRegistrarDomainRegistrationGetUpdateStatusSchema = z.object({
+  completed: z.boolean().optional().describe(
+    "Indicates whether the workflow reached a terminal state. A `succeeded` or `failed` state returns ...",
+  ),
+  context: z.record(z.string(), z.unknown()).optional().describe(
+    "Provides workflow-specific data. For domain-centric workflows, `context.domain_name` identifies t...",
+  ),
+  created_at: z.string().optional(),
+  error: z.object({}).passthrough().nullable().optional(),
+  links: z.unknown().optional(),
+  state: z.enum([
+    "pending",
+    "in_progress",
+    "action_required",
+    "blocked",
+    "succeeded",
+    "failed",
+  ]).optional().describe(
+    "Describes the workflow lifecycle state. - `pending`: The workflow awaits processing. - `in_progre...",
+  ),
+  updated_at: z.string().optional(),
 }).passthrough();
 
 // =============================================================================
@@ -195,7 +492,7 @@ const CreateRegistrarDomainDiscoveryTransferCheckSchema = z.object({
 /** Cloudflare Registrar — domain registration, transfers, contacts */
 export const model = {
   type: "@webframp/cloudflare/registrar",
-  version: "2026.11.26.1",
+  version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
 
   upgrades: [
@@ -277,57 +574,15 @@ export const model = {
         "Regenerated by codegen; stored attributes unchanged, no migration required",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.15.1",
+      description:
+        "Regenerated by codegen; stored attributes unchanged, no migration required",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
 
   resources: {
-    "sandbox_registrar_domain_discovery_check": {
-      description: "Check domain availability",
-      schema: CreateSandboxRegistrarDomainDiscoveryCheckSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    "sandbox_registrar_domain_discovery_search": {
-      description: "Search for available domains",
-      schema: GetSandboxRegistrarDomainDiscoverySearchSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    "list": {
-      description: "List extensions",
-      schema: ListSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 10,
-    },
-    "get": {
-      description: "Get extension",
-      schema: GetSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    "create": {
-      description: "Create Registration",
-      schema: CreateSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    "update": {
-      description: "Update Registration",
-      schema: UpdateSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    "status": {
-      description: "Get Registration Status",
-      schema: GetStatusSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    "update_status": {
-      description: "Get Update Status",
-      schema: GetUpdateStatusSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
     "registrar_domain_discovery_check": {
       description: "Check domain availability",
       schema: CreateRegistrarDomainDiscoveryCheckSchema,
@@ -346,403 +601,129 @@ export const model = {
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
+    "list": {
+      description: "List extensions",
+      schema: ListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "get": {
+      description: "Get extension",
+      schema: GetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "registrar_domain_registration_list": {
+      description: "List Registrations",
+      schema: RegistrarDomainRegistrationListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "create": {
+      description: "Create Registration",
+      schema: CreateSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "registrar_domain_registration_get": {
+      description: "Get Registration",
+      schema: RegistrarDomainRegistrationGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "update": {
+      description: "Update Registration",
+      schema: UpdateSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "status": {
+      description: "Get Registration Status",
+      schema: GetStatusSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "registrar_domain_transfer_in_create": {
+      description: "Initiate Transfer",
+      schema: z.object({}),
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "registrar_domain_transfer_get_status": {
+      description: "Get Transfer Status",
+      schema: RegistrarDomainTransferGetStatusSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "update_status": {
+      description: "Get Update Status",
+      schema: GetUpdateStatusSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_discovery_check": {
+      description: "Check domain availability (sandbox)",
+      schema: CreateSandboxRegistrarDomainDiscoveryCheckSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_discovery_search": {
+      description: "Search for available domains (sandbox)",
+      schema: GetSandboxRegistrarDomainDiscoverySearchSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_extension_list": {
+      description: "List extensions (sandbox)",
+      schema: SandboxRegistrarExtensionListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "sandbox_registrar_extension_get": {
+      description: "Get extension (sandbox)",
+      schema: SandboxRegistrarExtensionGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_registration_list": {
+      description: "List Registrations (sandbox)",
+      schema: SandboxRegistrarDomainRegistrationListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "sandbox_registrar_domain_registration_create": {
+      description: "Create Registration (sandbox)",
+      schema: SandboxRegistrarDomainRegistrationCreateSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_registration_get": {
+      description: "Get Registration (sandbox)",
+      schema: SandboxRegistrarDomainRegistrationGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_registration_update": {
+      description: "Update Registration (sandbox)",
+      schema: SandboxRegistrarDomainRegistrationUpdateSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_registration_get_status": {
+      description: "Get Registration Status (sandbox)",
+      schema: SandboxRegistrarDomainRegistrationGetStatusSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "sandbox_registrar_domain_registration_get_update_status": {
+      description: "Get Update Status (sandbox)",
+      schema: SandboxRegistrarDomainRegistrationGetUpdateStatusSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
   },
 
   methods: {
-    create_sandbox_registrar_domain_discovery_check: {
-      description: "Check domain availability",
-      arguments: z.object({
-        domains: z.array(z.string()).describe(
-          "List of fully qualified domain names (FQDNs) to check for availability. Each ...",
-        ),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-
-        const body = args;
-
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "POST",
-          `/accounts/${accountId}/registrar-sandbox/domain-check`,
-          body,
-        );
-
-        // No id in the response and no path parameter to key on: name the
-        // instance by a hash of the request, leaving out secret arguments.
-        const secretArgs = new Set<string>([]);
-        const requestKey = Object.entries(args)
-          .filter(([k]) => !secretArgs.has(k))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        const created = result as { id?: unknown } | null | undefined;
-        const id = sanitizeInstanceName(
-          String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
-        );
-        const handle = await context.writeResource(
-          "sandbox_registrar_domain_discovery_check",
-          id,
-          result,
-        );
-        context.logger.info(
-          "Created sandbox_registrar_domain_discovery_check {id}",
-          { id },
-        );
-        return { dataHandles: [handle] };
-      },
-    },
-    get_sandbox_registrar_domain_discovery_search: {
-      description: "Search for available domains",
-      arguments: z.object({
-        q: z.string().optional().describe(
-          'The search term to find domain suggestions. Accepts keywords, phrases, or full domain names. - Phrases: "coffee shop" returns coffeeshop.com, mycoffeeshop.net, etc. - Domain names: "example.com" returns example.com and variations across extensions ',
-        ),
-        extensions: z.string().optional().describe(
-          "Limits results to specific domain extensions from the supported set. If not specified, returns results across all supported extensions. Extensions not in the supported set are silently ignored. ",
-        ),
-        limit: z.number().optional().describe(
-          "Maximum number of domain suggestions to return. Defaults to 20 if not specified. ",
-        ),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-        const queryNames: Record<string, string> = {
-          "q": "q",
-          "extensions": "extensions",
-          "limit": "limit",
-        };
-        const queryParts: string[] = [];
-        for (const [k, v] of Object.entries(args)) {
-          if (v !== undefined && k in queryNames) {
-            queryParts.push(
-              `${encodeURIComponent(queryNames[k])}=${
-                encodeURIComponent(String(v))
-              }`,
-            );
-          }
-        }
-        queryParts.sort();
-        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
-        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
-
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "GET",
-          `/accounts/${accountId}/registrar-sandbox/domain-search${qs}`,
-        );
-
-        const handle = await context.writeResource(
-          "sandbox_registrar_domain_discovery_search",
-          `sandbox_registrar_domain_discovery_search-current${querySuffix}`,
-          result,
-        );
-        context.logger.info(
-          "Fetched sandbox_registrar_domain_discovery_search",
-          {},
-        );
-        return { dataHandles: [handle] };
-      },
-    },
-    list: {
-      description: "List extensions",
-      arguments: z.object({
-        name: z.string().optional().describe(
-          "Filter extensions by exact name match. For example, `name=com` returns only the `com` extension. ",
-        ),
-        sort_by: z.enum(["name", "created_at", "updated_at"]).optional()
-          .describe(
-            "Column to sort results by. Defaults to `name` when omitted. ",
-          ),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-        const startMs = Date.now();
-        const params: Record<string, string> = {};
-        const excludeKeys = new Set(["page", "per_page"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
-        }
-
-        const { results, truncated } = await cfApiPaginated<
-          Record<string, unknown>
-        >(
-          apiToken,
-          `/accounts/${accountId}/registrar-sandbox/extensions`,
-          params,
-        );
-
-        if (truncated) {
-          context.logger.info(
-            "WARNING: results truncated at {count} (pagination cap)",
-            { count: results.length },
-          );
-        }
-
-        const handle = await context.writeResource("list", "main", {
-          items: results,
-          truncated,
-          fetchedAt: new Date().toISOString(),
-          durationMs: Date.now() - startMs,
-          collectedBy: EXTENSION_NAME,
-        });
-
-        context.logger.info("Found {count} list", { count: results.length });
-        return { dataHandles: [handle] };
-      },
-    },
-    get: {
-      description: "Get extension",
-      arguments: z.object({
-        extension: z.string().describe(
-          "The extension name (e.g., `com`, `co.uk`).",
-        ),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "GET",
-          `/accounts/${accountId}/registrar-sandbox/extensions/${args.extension}`,
-        );
-
-        const handle = await context.writeResource(
-          "get",
-          sanitizeInstanceName(String(args.extension)),
-          result,
-        );
-        context.logger.info("Fetched get", {});
-        return { dataHandles: [handle] };
-      },
-    },
-    create: {
-      description: "Create Registration",
-      arguments: z.object({
-        acknowledgements: z.record(z.string(), z.unknown()).optional().describe(
-          "Provides user acknowledgements for a specific extension or premium registrati...",
-        ),
-        auto_renew: z.boolean().optional().describe(
-          "Enable or disable automatic renewal. Defaults to `false` if omitted. Setting ...",
-        ),
-        contact_extensions: z.record(z.string(), z.unknown()).optional()
-          .describe(
-            "Provides registry-specific contact extension values for the registrant. `GET ...",
-          ),
-        contacts: z.object({}).optional(),
-        domain_name: z.unknown(),
-        privacy_mode: z.enum(["off", "redaction"]).optional().describe(
-          "Sets the WHOIS privacy mode for the registration. Defaults to `redaction`. - ...",
-        ),
-        years: z.number().int().min(1).max(10).optional().describe(
-          "Sets the registration term from 1 to 10 years. When omitted, this field defau...",
-        ),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-
-        const body = args;
-
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "POST",
-          `/accounts/${accountId}/registrar-sandbox/registrations`,
-          body,
-        );
-
-        // No id in the response and no path parameter to key on: name the
-        // instance by a hash of the request, leaving out secret arguments.
-        const secretArgs = new Set<string>([]);
-        const requestKey = Object.entries(args)
-          .filter(([k]) => !secretArgs.has(k))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        const created = result as { id?: unknown } | null | undefined;
-        const id = sanitizeInstanceName(
-          String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
-        );
-        const handle = await context.writeResource("create", id, result);
-        context.logger.info("Created create {id}", { id });
-        return { dataHandles: [handle] };
-      },
-    },
-    update: {
-      description: "Update Registration",
-      arguments: z.object({
-        domain_name: z.string().describe("Domain name to update."),
-        auto_renew: z.boolean().optional().describe(
-          "Enable or disable automatic renewal. Setting this field to `true` authorizes ...",
-        ),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-
-        const body: Record<string, unknown> = {};
-        const excludeKeys = new Set(["domain_name"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (!excludeKeys.has(k)) body[k] = v;
-        }
-
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "PATCH",
-          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}`,
-          body,
-        );
-
-        const handle = await context.writeResource(
-          "update",
-          sanitizeInstanceName(String(args.domain_name)),
-          result,
-        );
-        context.logger.info("Updated update", {});
-        return { dataHandles: [handle] };
-      },
-    },
-    get_status: {
-      description: "Get Registration Status",
-      arguments: z.object({
-        domain_name: z.string(),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "GET",
-          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}/registration-status`,
-        );
-
-        const handle = await context.writeResource(
-          "status",
-          sanitizeInstanceName(String(args.domain_name)),
-          result,
-        );
-        context.logger.info("Fetched status", {});
-        return { dataHandles: [handle] };
-      },
-    },
-    get_update_status: {
-      description: "Get Update Status",
-      arguments: z.object({
-        domain_name: z.string(),
-      }),
-      execute: async (
-        args: Record<string, unknown>,
-        context: {
-          globalArgs: Record<string, string>;
-          writeResource: (
-            spec: string,
-            instance: string,
-            data: unknown,
-          ) => Promise<{ name: string }>;
-          logger: {
-            info: (msg: string, props: Record<string, unknown>) => void;
-          };
-        },
-      ) => {
-        const { apiToken, accountId } = context.globalArgs;
-        const result = await cfApi<Record<string, unknown>>(
-          apiToken,
-          "GET",
-          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}/update-status`,
-        );
-
-        const handle = await context.writeResource(
-          "update_status",
-          sanitizeInstanceName(String(args.domain_name)),
-          result,
-        );
-        context.logger.info("Fetched update_status", {});
-        return { dataHandles: [handle] };
-      },
-    },
     create_registrar_domain_discovery_check: {
       description: "Check domain availability",
       arguments: z.object({
@@ -862,7 +843,9 @@ export const model = {
       description: "Check domain transfer eligibility",
       arguments: z.object({
         domains: z.array(z.object({
-          auth_code: z.string().optional(),
+          auth_code: z.string().optional().describe(
+            "Secret: pass a vault.get expression, never a literal value.",
+          ).meta({ sensitive: true }),
           domain_name: z.string(),
         })).describe(
           "List of domain objects to evaluate for transfer eligibility.",
@@ -895,10 +878,20 @@ export const model = {
 
         // No id in the response and no path parameter to key on: name the
         // instance by a hash of the request, leaving out secret arguments.
-        const secretArgs = new Set<string>([]);
-        const requestKey = Object.entries(args)
-          .filter(([k]) => !secretArgs.has(k))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const secretArgs = new Set<string>(["auth_code"]);
+        const omitSecrets = (v: unknown): unknown =>
+          Array.isArray(v)
+            ? v.map(omitSecrets)
+            : v !== null && typeof v === "object"
+            ? Object.fromEntries(
+              Object.entries(v)
+                .filter(([k]) => !secretArgs.has(k))
+                .map(([k, x]) => [k, omitSecrets(x)]),
+            )
+            : v;
+        const requestKey = Object.entries(
+          omitSecrets(args) as Record<string, unknown>,
+        ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const created = result as { id?: unknown } | null | undefined;
         const id = sanitizeInstanceName(
           String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
@@ -911,6 +904,997 @@ export const model = {
         context.logger.info(
           "Created registrar_domain_discovery_transfer_check {id}",
           { id },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    list: {
+      description: "List extensions",
+      arguments: z.object({
+        name: z.string().optional().describe(
+          "Filter extensions by exact name match. For example, `name=com` returns only the `com` extension. ",
+        ),
+        sort_by: z.enum(["name", "created_at", "updated_at"]).optional()
+          .describe(
+            "Column to sort results by. Defaults to `name` when omitted. ",
+          ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/registrar/extensions`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource("list", "main", {
+          items: results,
+          truncated,
+          fetchedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          collectedBy: EXTENSION_NAME,
+        });
+
+        context.logger.info("Found {count} list", { count: results.length });
+        return { dataHandles: [handle] };
+      },
+    },
+    get: {
+      description: "Get extension",
+      arguments: z.object({
+        extension: z.string().describe(
+          "The extension name (e.g., `com`, `co.uk`).",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar/extensions/${args.extension}`,
+        );
+
+        const handle = await context.writeResource(
+          "get",
+          sanitizeInstanceName(String(args.extension)),
+          result,
+        );
+        context.logger.info("Fetched get", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    registrar_domain_registration_list: {
+      description: "List Registrations",
+      arguments: z.object({
+        sort_by: z.enum(["registry_created_at", "registry_expires_at", "name"])
+          .optional().describe(
+            "Column to sort results by. Defaults to registration date (`registry_created_at`) when omitted.",
+          ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/registrar/registrations`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "registrar_domain_registration_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info(
+          "Found {count} registrar_domain_registration_list",
+          { count: results.length },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    create: {
+      description: "Create Registration",
+      arguments: z.object({
+        acknowledgements: z.record(z.string(), z.unknown()).optional().describe(
+          "Provides user acknowledgements for a specific extension or premium registrati...",
+        ),
+        auto_renew: z.boolean().optional().describe(
+          "Enable or disable automatic renewal. Defaults to `false` if omitted. Setting ...",
+        ),
+        contact_extensions: z.record(z.string(), z.unknown()).optional()
+          .describe(
+            "Provides registry-specific contact extension values for the registrant. `GET ...",
+          ),
+        contacts: z.object({}).passthrough().optional(),
+        domain_name: z.unknown(),
+        privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+          "Sets the WHOIS privacy mode for the registration. Defaults to `redaction`. - ...",
+        ),
+        years: z.number().int().min(1).max(10).optional().describe(
+          "Sets the registration term from 1 to 10 years. When omitted, this field defau...",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body = args;
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/registrar/registrations`,
+          body,
+        );
+
+        // No id in the response and no path parameter to key on: name the
+        // instance by a hash of the request, leaving out secret arguments.
+        const secretArgs = new Set<string>([]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const created = result as { id?: unknown } | null | undefined;
+        const id = sanitizeInstanceName(
+          String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
+        );
+        const handle = await context.writeResource("create", id, result);
+        context.logger.info("Created create {id}", { id });
+        return { dataHandles: [handle] };
+      },
+    },
+    registrar_domain_registration_get: {
+      description: "Get Registration",
+      arguments: z.object({
+        domain_name: z.string().describe("Domain name to retrieve."),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar/registrations/${args.domain_name}`,
+        );
+
+        const handle = await context.writeResource(
+          "registrar_domain_registration_get",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info("Fetched registrar_domain_registration_get", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    update: {
+      description: "Update Registration",
+      arguments: z.object({
+        domain_name: z.string().describe("Domain name to update."),
+        auto_renew: z.boolean().optional().describe(
+          "Enable or disable automatic renewal. Setting this field to `true` authorizes ...",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["domain_name"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PATCH",
+          `/accounts/${accountId}/registrar/registrations/${args.domain_name}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "update",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info("Updated update", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    get_status: {
+      description: "Get Registration Status",
+      arguments: z.object({
+        domain_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar/registrations/${args.domain_name}/registration-status`,
+        );
+
+        const handle = await context.writeResource(
+          "status",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info("Fetched status", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    registrar_domain_transfer_in_create: {
+      description: "Initiate Transfer",
+      arguments: z.object({
+        domain_name: z.string().describe("Domain name to transfer."),
+        auth_code: z.string().optional().describe(
+          "The EPP/authorization code from your current registrar, base64-encoded per RF... Secret: pass a vault.get expression, never a literal value.",
+        ).meta({ sensitive: true }),
+        auto_renew: z.boolean().optional().describe(
+          "Enable or disable automatic renewal after transfer. Defaults to `false` if om...",
+        ),
+        contact_extensions: z.record(z.string(), z.unknown()).optional()
+          .describe(
+            "Registry-specific contact extension values for the registrant. `GET /accounts...",
+          ),
+        contacts: z.object({}).passthrough().optional(),
+        privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+          "WHOIS privacy mode to apply after transfer completes. Defaults to the extensi...",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["domain_name"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/registrar/registrations/${args.domain_name}/transfer-in`,
+          body,
+        );
+
+        const created = result as { id?: unknown } | null | undefined;
+        const id = sanitizeInstanceName(
+          String(created?.id ?? String(args.domain_name)),
+        );
+        const handle = await context.writeResource(
+          "registrar_domain_transfer_in_create",
+          id,
+          result,
+        );
+        context.logger.info(
+          "Created registrar_domain_transfer_in_create {id}",
+          { id },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    registrar_domain_transfer_get_status: {
+      description: "Get Transfer Status",
+      arguments: z.object({
+        domain_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar/registrations/${args.domain_name}/transfer-in-status`,
+        );
+
+        const handle = await context.writeResource(
+          "registrar_domain_transfer_get_status",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info("Fetched registrar_domain_transfer_get_status", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    get_update_status: {
+      description: "Get Update Status",
+      arguments: z.object({
+        domain_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar/registrations/${args.domain_name}/update-status`,
+        );
+
+        const handle = await context.writeResource(
+          "update_status",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info("Fetched update_status", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    create_sandbox_registrar_domain_discovery_check: {
+      description: "Check domain availability (sandbox)",
+      arguments: z.object({
+        domains: z.array(z.string()).describe(
+          "List of fully qualified domain names (FQDNs) to check for availability. Each ...",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body = args;
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/registrar-sandbox/domain-check`,
+          body,
+        );
+
+        // No id in the response and no path parameter to key on: name the
+        // instance by a hash of the request, leaving out secret arguments.
+        const secretArgs = new Set<string>([]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const created = result as { id?: unknown } | null | undefined;
+        const id = sanitizeInstanceName(
+          String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
+        );
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_discovery_check",
+          id,
+          result,
+        );
+        context.logger.info(
+          "Created sandbox_registrar_domain_discovery_check {id}",
+          { id },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    get_sandbox_registrar_domain_discovery_search: {
+      description: "Search for available domains (sandbox)",
+      arguments: z.object({
+        q: z.string().optional().describe(
+          'The search term to find domain suggestions. Accepts keywords, phrases, or full domain names. - Phrases: "coffee shop" returns coffeeshop.com, mycoffeeshop.net, etc. - Domain names: "example.com" returns example.com and variations across extensions ',
+        ),
+        extensions: z.string().optional().describe(
+          "Limits results to specific domain extensions from the supported set. If not specified, returns results across all supported extensions. Extensions not in the supported set are silently ignored. ",
+        ),
+        limit: z.number().optional().describe(
+          "Maximum number of domain suggestions to return. Defaults to 20 if not specified. ",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const queryNames: Record<string, string> = {
+          "q": "q",
+          "extensions": "extensions",
+          "limit": "limit",
+        };
+        const queryParts: string[] = [];
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && k in queryNames) {
+            queryParts.push(
+              `${encodeURIComponent(queryNames[k])}=${
+                encodeURIComponent(String(v))
+              }`,
+            );
+          }
+        }
+        queryParts.sort();
+        const qs = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+        const querySuffix = qs ? `-${await shortHash(qs)}` : "";
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar-sandbox/domain-search${qs}`,
+        );
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_discovery_search",
+          `sandbox_registrar_domain_discovery_search-current${querySuffix}`,
+          result,
+        );
+        context.logger.info(
+          "Fetched sandbox_registrar_domain_discovery_search",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_extension_list: {
+      description: "List extensions (sandbox)",
+      arguments: z.object({
+        name: z.string().optional().describe(
+          "Filter extensions by exact name match. For example, `name=com` returns only the `com` extension. ",
+        ),
+        sort_by: z.enum(["name", "created_at", "updated_at"]).optional()
+          .describe(
+            "Column to sort results by. Defaults to `name` when omitted. ",
+          ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/registrar-sandbox/extensions`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_extension_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} sandbox_registrar_extension_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_extension_get: {
+      description: "Get extension (sandbox)",
+      arguments: z.object({
+        extension: z.string().describe(
+          "The extension name (e.g., `com`, `co.uk`).",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar-sandbox/extensions/${args.extension}`,
+        );
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_extension_get",
+          sanitizeInstanceName(String(args.extension)),
+          result,
+        );
+        context.logger.info("Fetched sandbox_registrar_extension_get", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_domain_registration_list: {
+      description: "List Registrations (sandbox)",
+      arguments: z.object({
+        sort_by: z.enum(["registry_created_at", "registry_expires_at", "name"])
+          .optional().describe(
+            "Column to sort results by. Defaults to registration date (`registry_created_at`) when omitted.",
+          ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/registrar-sandbox/registrations`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_registration_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info(
+          "Found {count} sandbox_registrar_domain_registration_list",
+          { count: results.length },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_domain_registration_create: {
+      description: "Create Registration (sandbox)",
+      arguments: z.object({
+        acknowledgements: z.record(z.string(), z.unknown()).optional().describe(
+          "Provides user acknowledgements for a specific extension or premium registrati...",
+        ),
+        auto_renew: z.boolean().optional().describe(
+          "Enable or disable automatic renewal. Defaults to `false` if omitted. Setting ...",
+        ),
+        contact_extensions: z.record(z.string(), z.unknown()).optional()
+          .describe(
+            "Provides registry-specific contact extension values for the registrant. `GET ...",
+          ),
+        contacts: z.object({}).passthrough().optional(),
+        domain_name: z.unknown(),
+        privacy_mode: z.enum(["off", "redaction"]).optional().describe(
+          "Sets the WHOIS privacy mode for the registration. Defaults to `redaction`. - ...",
+        ),
+        years: z.number().int().min(1).max(10).optional().describe(
+          "Sets the registration term from 1 to 10 years. When omitted, this field defau...",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body = args;
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/registrar-sandbox/registrations`,
+          body,
+        );
+
+        // No id in the response and no path parameter to key on: name the
+        // instance by a hash of the request, leaving out secret arguments.
+        const secretArgs = new Set<string>([]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const created = result as { id?: unknown } | null | undefined;
+        const id = sanitizeInstanceName(
+          String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
+        );
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_registration_create",
+          id,
+          result,
+        );
+        context.logger.info(
+          "Created sandbox_registrar_domain_registration_create {id}",
+          { id },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_domain_registration_get: {
+      description: "Get Registration (sandbox)",
+      arguments: z.object({
+        domain_name: z.string().describe("Domain name to retrieve."),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}`,
+        );
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_registration_get",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info(
+          "Fetched sandbox_registrar_domain_registration_get",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_domain_registration_update: {
+      description: "Update Registration (sandbox)",
+      arguments: z.object({
+        domain_name: z.string().describe("Domain name to update."),
+        auto_renew: z.boolean().optional().describe(
+          "Enable or disable automatic renewal. Setting this field to `true` authorizes ...",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["domain_name"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PATCH",
+          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_registration_update",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info(
+          "Updated sandbox_registrar_domain_registration_update",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_domain_registration_get_status: {
+      description: "Get Registration Status (sandbox)",
+      arguments: z.object({
+        domain_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}/registration-status`,
+        );
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_registration_get_status",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info(
+          "Fetched sandbox_registrar_domain_registration_get_status",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    sandbox_registrar_domain_registration_get_update_status: {
+      description: "Get Update Status (sandbox)",
+      arguments: z.object({
+        domain_name: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/registrar-sandbox/registrations/${args.domain_name}/update-status`,
+        );
+
+        const handle = await context.writeResource(
+          "sandbox_registrar_domain_registration_get_update_status",
+          sanitizeInstanceName(String(args.domain_name)),
+          result,
+        );
+        context.logger.info(
+          "Fetched sandbox_registrar_domain_registration_get_update_status",
+          {},
         );
         return { dataHandles: [handle] };
       },

@@ -1,7 +1,12 @@
-## 2026.11.26.1
+## 2026.12.15.1
 
-**Added:** `create_hyperdrive_database_signature` and `restart_hyperdrive`.
+**Fixed:** `create_hyperdrive` sent an `integration` body
+(`{provider, database_id, ...}`) with `integration` emptied to `{}`, so a
+configuration created through an integration partner never reached Cloudflare
+intact. `integration` and `origin` now reach the API as given.
 
-**Changed:** `create_hyperdrive` no longer takes `caching`, `created_on`, `modified_on`, `mtls`, `name`, `origin`, `origin_connection_limit`. `update_hyperdrive` changed argument type: `origin`. `patch_hyperdrive` changed argument type: `name`.
-
-**Upgrade note:** Regenerated from the current Cloudflare OpenAPI spec (api-schemas df5b788). Callers of the methods listed under Changed must update their arguments. Other methods are unchanged.
+**Changed:** A configuration's `origin` argument, which holds the database
+`password` and `access_client_secret`, is now marked sensitive as a whole on
+create, update and patch: pass it with a `vault.get` expression. Swamp redacts
+the entire `origin` value. Before, only the README mentioned the password and
+the argument was recorded as given.

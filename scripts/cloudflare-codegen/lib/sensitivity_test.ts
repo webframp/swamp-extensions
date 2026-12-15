@@ -11,6 +11,7 @@ import {
   isSensitiveArgField,
   isSensitiveFieldName,
   isSensitiveResponseField,
+  markOpaqueInputSecrets,
   prepareResponseSchema,
   vaultablePaths,
 } from "./sensitivity.ts";
@@ -53,6 +54,11 @@ Deno.test("isSensitiveFieldName: flags credentials in snake_case and camelCase",
       "psk",
       "streamKey",
       "access_client_secret",
+      "auth_code",
+      "authCode",
+      "authcode",
+      "epp_code",
+      "authorization_code",
     ]
   ) {
     assertEquals(isSensitiveFieldName(n), true, n);
@@ -397,4 +403,68 @@ Deno.test("collectInputSecretNames: finds secrets nested in opaque $ref argument
     [{ name: "page_token", schema: { type: "string" } }],
   );
   assertEquals(names, ["password"]);
+});
+
+Deno.test("markOpaqueInputSecrets: marks an opaque argument holding a secret, without touching the spec", () => {
+  const spec = specWith({
+    oauth: {
+      type: "object",
+      properties: {
+        client_id: { type: "string" },
+        client_secret: { type: "string", "x-sensitive": true },
+      },
+    },
+    plain: { type: "object", properties: { name: { type: "string" } } },
+  });
+  const config = { allOf: [{ $ref: "#/components/schemas/oauth" }] };
+  const body: SchemaObject = {
+    type: "object",
+    properties: {
+      config,
+      label: { $ref: "#/components/schemas/plain" },
+      list: { type: "array", items: config },
+    },
+  };
+  const marked = markOpaqueInputSecrets(spec, body)!;
+  assertEquals(marked.properties!.config["x-swamp-sensitive"], true);
+  // An opaque field without a secret, and an array item, stay unmarked.
+  assertEquals(marked.properties!.label["x-swamp-sensitive"], undefined);
+  assertEquals(marked.properties!.list.items!["x-swamp-sensitive"], undefined);
+  // The array itself is marked whole: its items cannot be marked field by
+  // field.
+  assertEquals(marked.properties!.list["x-swamp-sensitive"], true);
+  // The input, which may be shared with the spec, is unchanged.
+  assertEquals((config as SchemaObject)["x-swamp-sensitive"], undefined);
+  assertEquals(body.properties!.config, config);
+});
+
+Deno.test("markOpaqueInputSecrets: marks a union with an opaque member holding a secret", () => {
+  const spec = specWith({
+    origin: {
+      type: "object",
+      properties: {
+        host: { type: "string" },
+        password: { type: "string", "x-sensitive": true },
+      },
+    },
+  });
+  const body: SchemaObject = {
+    type: "object",
+    properties: {
+      origin: { anyOf: [ref("origin"), { type: "object" }] },
+      plain: { oneOf: [{ type: "string" }, { type: "integer" }] },
+    },
+  };
+  const marked = markOpaqueInputSecrets(spec, body)!;
+  assertEquals(marked.properties!.origin["x-swamp-sensitive"], true);
+  assertEquals(marked.properties!.plain["x-swamp-sensitive"], undefined);
+});
+
+Deno.test("markOpaqueInputSecrets: returns the same schema when nothing is marked", () => {
+  const spec = specWith({});
+  const body: SchemaObject = {
+    type: "object",
+    properties: { name: { type: "string" } },
+  };
+  assertStrictEquals(markOpaqueInputSecrets(spec, body), body);
 });

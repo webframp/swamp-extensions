@@ -55,7 +55,11 @@ Deno.test("gateway model: has expected methods", () => {
   assertExists(model.methods.list_dns_destination_ips);
   assertExists(model.methods.get_egress_cidr_pairs);
   assertExists(model.methods.list_zero_trust_lists);
+  assertExists(model.methods.zero_trust_lists_create_zero_trust_list);
   assertExists(model.methods.list_details);
+  assertExists(model.methods.zero_trust_lists_update_zero_trust_list);
+  assertExists(model.methods.zero_trust_lists_patch_zero_trust_list);
+  assertExists(model.methods.zero_trust_lists_delete_zero_trust_list);
   assertExists(model.methods.list_items);
   assertExists(model.methods.list_zero_trust_gateway_locations);
   assertExists(model.methods.create_zero_trust_gateway_location);
@@ -74,8 +78,10 @@ Deno.test("gateway model: has expected methods", () => {
     model.methods
       .get_zero_trust_gateway_operations_zero_trust_gateway_operation_details,
   );
+  assertExists(model.methods.zero_trust_gateway_pacfiles_list);
   assertExists(model.methods.create_pacfile);
   assertExists(model.methods.get_zero_trust_gateway_pacfiles_details);
+  assertExists(model.methods.zero_trust_gateway_pacfiles_update);
   assertExists(model.methods.delete);
   assertExists(model.methods.list_proxy_endpoints);
   assertExists(model.methods.create_proxy_endpoint);
@@ -124,7 +130,10 @@ Deno.test("gateway model: has expected resources", () => {
   assertExists(model.resources["dns_destination_ips"]);
   assertExists(model.resources["get_egress_cidr_pairs"]);
   assertExists(model.resources["zero_trust_lists"]);
+  assertExists(model.resources["zero_trust_lists_create_zero_trust_list"]);
   assertExists(model.resources["list_details"]);
+  assertExists(model.resources["zero_trust_lists_update_zero_trust_list"]);
+  assertExists(model.resources["zero_trust_lists_patch_zero_trust_list"]);
   assertExists(model.resources["items"]);
   assertExists(model.resources["zero_trust_gateway_locations"]);
   assertExists(model.resources["zero_trust_gateway_location"]);
@@ -142,8 +151,10 @@ Deno.test("gateway model: has expected resources", () => {
         "zero_trust_gateway_operations_zero_trust_gateway_operation_details"
       ],
   );
+  assertExists(model.resources["zero_trust_gateway_pacfiles_list"]);
   assertExists(model.resources["pacfile"]);
   assertExists(model.resources["zero_trust_gateway_pacfiles_details"]);
+  assertExists(model.resources["zero_trust_gateway_pacfiles_update"]);
   assertExists(model.resources["proxy_endpoints"]);
   assertExists(model.resources["proxy_endpoint"]);
   assertExists(
@@ -440,6 +451,7 @@ Deno.test({
       "in_use": true,
       "issuer_org": "Example Inc.",
       "issuer_raw": "O=Example Inc.,L=California,ST=San Francisco,C=US",
+      "region": null,
       "type": null,
       "updated_at": null,
       "uploaded_on": null,
@@ -480,6 +492,7 @@ Deno.test({
         "in_use": true,
         "issuer_org": "Example Inc.",
         "issuer_raw": "O=Example Inc.,L=California,ST=San Francisco,C=US",
+        "region": null,
         "type": null,
         "updated_at": null,
         "uploaded_on": null,
@@ -576,6 +589,52 @@ Deno.test({
 
       const resources = getWrittenResources();
       assertEquals(resources.length, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "gateway model: create_proxy_endpoint creates and writes resource",
+  sanitizeResources: false,
+  fn: async () => {
+    const mockData = null;
+    const { url, server } = startMockCfServer({
+      "/gateway/proxy_endpoints": { result: mockData },
+    });
+    const uninstall = installFetchMock(url);
+
+    try {
+      const { context, getWrittenResources } = createModelTestContext({
+        globalArgs: { "apiToken": "test-token", "accountId": "acct-123" },
+        definition: {
+          id: "test-id",
+          name: "test-gateway",
+          version: 1,
+          tags: {},
+        },
+      });
+
+      const result = await (model.methods as Record<
+        string,
+        {
+          execute: (
+            args: Record<string, unknown>,
+            ctx: unknown,
+          ) => Promise<{ dataHandles: unknown[] }>;
+        }
+      >).create_proxy_endpoint.execute({}, context);
+      assertEquals(result.dataHandles.length, 1);
+
+      const resources = getWrittenResources();
+      assertEquals(resources.length, 1);
+      // The spec written must be one the model declares, or swamp rejects it.
+      assertExists(
+        (model.resources as Record<string, unknown>)[resources[0].specName],
+      );
+      assertEquals(/^[0-9a-f]{16}$/.test(resources[0].name), true);
     } finally {
       uninstall();
       await server.shutdown();

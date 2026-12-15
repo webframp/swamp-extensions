@@ -140,6 +140,7 @@ const ZeroTrustCertificatesItemSchema = z.object({
   issuer_raw: z.string().optional().describe(
     "Provide the entire issuer field of the certificate (read-only).",
   ),
+  region: z.unknown().optional(),
   type: z.unknown().optional(),
   updated_at: z.unknown().optional(),
   uploaded_on: z.unknown().optional(),
@@ -177,6 +178,7 @@ const CreateZeroTrustCertificateSchema = z.object({
   issuer_raw: z.string().optional().describe(
     "Provide the entire issuer field of the certificate (read-only).",
   ),
+  region: z.unknown().optional(),
   type: z.unknown().optional(),
   updated_at: z.unknown().optional(),
   uploaded_on: z.unknown().optional(),
@@ -202,6 +204,7 @@ const GetZeroTrustCertificatesZeroTrustCertificateDetailsSchema = z.object({
   issuer_raw: z.string().optional().describe(
     "Provide the entire issuer field of the certificate (read-only).",
   ),
+  region: z.unknown().optional(),
   type: z.unknown().optional(),
   updated_at: z.unknown().optional(),
   uploaded_on: z.unknown().optional(),
@@ -227,6 +230,7 @@ const ZeroTrustCertificatesDeactivateZeroTrustCertificateSchema = z.object({
   issuer_raw: z.string().optional().describe(
     "Provide the entire issuer field of the certificate (read-only).",
   ),
+  region: z.unknown().optional(),
   type: z.unknown().optional(),
   updated_at: z.unknown().optional(),
   uploaded_on: z.unknown().optional(),
@@ -247,6 +251,7 @@ const GetZeroTrustAccountConfigurationSchema = z.object({
     inspection: z.unknown().optional(),
     max_ttl_secs: z.unknown().optional(),
     protocol_detection: z.unknown().optional(),
+    regions: z.unknown().optional(),
     sandbox: z.unknown().optional(),
     tls_decrypt: z.unknown().optional(),
   }).optional().describe("Specify account settings."),
@@ -269,6 +274,7 @@ const PatchZeroTrustAccountConfigurationSchema = z.object({
     inspection: z.unknown().optional(),
     max_ttl_secs: z.unknown().optional(),
     protocol_detection: z.unknown().optional(),
+    regions: z.unknown().optional(),
     sandbox: z.unknown().optional(),
     tls_decrypt: z.unknown().optional(),
   }).optional().describe("Specify account settings."),
@@ -348,7 +354,39 @@ const ListZeroTrustListsSchema = z.object({
   ),
 });
 
+const ZeroTrustListsCreateZeroTrustListSchema = z.object({
+  created_at: z.unknown().optional(),
+  description: z.unknown().optional(),
+  id: z.unknown().optional(),
+  items: z.unknown().optional(),
+  name: z.unknown().optional(),
+  type: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
 const ListDetailsSchema = z.object({
+  count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  description: z.unknown().optional(),
+  id: z.unknown().optional(),
+  items: z.unknown().optional(),
+  name: z.unknown().optional(),
+  type: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustListsUpdateZeroTrustListSchema = z.object({
+  count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  description: z.unknown().optional(),
+  id: z.unknown().optional(),
+  items: z.unknown().optional(),
+  name: z.unknown().optional(),
+  type: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustListsPatchZeroTrustListSchema = z.object({
   count: z.unknown().optional(),
   created_at: z.unknown().optional(),
   description: z.unknown().optional(),
@@ -380,6 +418,7 @@ const ListItemsSchema = z.object({
 const ZeroTrustGatewayLocationsItemSchema = z.object({
   client_default: z.unknown().optional(),
   created_at: z.unknown().optional(),
+  dns64_enabled: z.unknown().optional(),
   dns_destination_ips_id: z.unknown().optional(),
   dns_destination_ipv6_block_id: z.unknown().optional(),
   doh_subdomain: z.unknown().optional(),
@@ -414,6 +453,7 @@ const ListZeroTrustGatewayLocationsSchema = z.object({
 const CreateZeroTrustGatewayLocationSchema = z.object({
   client_default: z.unknown().optional(),
   created_at: z.unknown().optional(),
+  dns64_enabled: z.unknown().optional(),
   dns_destination_ips_id: z.unknown().optional(),
   dns_destination_ipv6_block_id: z.unknown().optional(),
   doh_subdomain: z.unknown().optional(),
@@ -437,6 +477,7 @@ const GetZeroTrustGatewayLocationsZeroTrustGatewayLocationDetailsSchema = z
   .object({
     client_default: z.unknown().optional(),
     created_at: z.unknown().optional(),
+    dns64_enabled: z.unknown().optional(),
     dns_destination_ips_id: z.unknown().optional(),
     dns_destination_ipv6_block_id: z.unknown().optional(),
     doh_subdomain: z.unknown().optional(),
@@ -516,6 +557,28 @@ const GetZeroTrustGatewayOperationsZeroTrustGatewayOperationDetailsSchema = z
     updated_at: z.unknown().optional(),
   }).passthrough();
 
+const ZeroTrustGatewayPacfilesListItemSchema = z.object({
+  created_at: z.unknown().optional(),
+  description: z.unknown().optional(),
+  id: z.unknown().optional(),
+  name: z.unknown().optional(),
+  slug: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+  url: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustGatewayPacfilesListSchema = z.object({
+  items: z.array(ZeroTrustGatewayPacfilesListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 const CreatePacfileSchema = z.object({
   contents: z.unknown().optional(),
   created_at: z.unknown().optional(),
@@ -528,6 +591,17 @@ const CreatePacfileSchema = z.object({
 }).passthrough();
 
 const GetZeroTrustGatewayPacfilesDetailsSchema = z.object({
+  contents: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  description: z.unknown().optional(),
+  id: z.unknown().optional(),
+  name: z.unknown().optional(),
+  slug: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+  url: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustGatewayPacfilesUpdateSchema = z.object({
   contents: z.unknown().optional(),
   created_at: z.unknown().optional(),
   description: z.unknown().optional(),
@@ -811,7 +885,7 @@ const ZeroTrustGatewayRulesResetExpirationZeroTrustGatewayRuleSchema = z.object(
 /** Cloudflare Gateway — DNS/HTTP policies, locations, proxy endpoints */
 export const model = {
   type: "@webframp/cloudflare/gateway",
-  version: "2026.11.05.1",
+  version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
 
   upgrades: [
@@ -889,6 +963,12 @@ export const model = {
     },
     {
       toVersion: "2026.11.05.1",
+      description:
+        "Regenerated by codegen; stored attributes unchanged, no migration required",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
       description:
         "Regenerated by codegen; stored attributes unchanged, no migration required",
       upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -998,9 +1078,27 @@ export const model = {
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
+    "zero_trust_lists_create_zero_trust_list": {
+      description: "Create Zero Trust list",
+      schema: ZeroTrustListsCreateZeroTrustListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
     "list_details": {
       description: "Get Zero Trust list details",
       schema: ListDetailsSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_lists_update_zero_trust_list": {
+      description: "Update Zero Trust list",
+      schema: ZeroTrustListsUpdateZeroTrustListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_lists_patch_zero_trust_list": {
+      description: "Patch Zero Trust list.",
+      schema: ZeroTrustListsPatchZeroTrustListSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
@@ -1047,6 +1145,12 @@ export const model = {
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
+    "zero_trust_gateway_pacfiles_list": {
+      description: "List PAC files",
+      schema: ZeroTrustGatewayPacfilesListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
     "pacfile": {
       description: "Create a PAC file",
       schema: CreatePacfileSchema,
@@ -1056,6 +1160,12 @@ export const model = {
     "zero_trust_gateway_pacfiles_details": {
       description: "Get a PAC file",
       schema: GetZeroTrustGatewayPacfilesDetailsSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_gateway_pacfiles_update": {
+      description: "Update a Zero Trust Gateway PAC file",
+      schema: ZeroTrustGatewayPacfilesUpdateSchema,
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
@@ -1540,6 +1650,9 @@ export const model = {
     create_zero_trust_certificate: {
       description: "Create Zero Trust certificate",
       arguments: z.object({
+        region: z.string().optional().describe(
+          "Pin the generated certificate authority's key material to one of the account'...",
+        ),
         validity_period_days: z.number().int().optional().describe(
           "Sets the certificate validity period in days (range: 1-10,950 days / ~30 year...",
         ),
@@ -1782,6 +1895,7 @@ export const model = {
           inspection: z.unknown().optional(),
           max_ttl_secs: z.unknown().optional(),
           protocol_detection: z.unknown().optional(),
+          regions: z.unknown().optional(),
           sandbox: z.unknown().optional(),
           tls_decrypt: z.unknown().optional(),
         }).optional().describe("Specify account settings."),
@@ -1837,6 +1951,7 @@ export const model = {
           inspection: z.unknown().optional(),
           max_ttl_secs: z.unknown().optional(),
           protocol_detection: z.unknown().optional(),
+          regions: z.unknown().optional(),
           sandbox: z.unknown().optional(),
           tls_decrypt: z.unknown().optional(),
         }).optional().describe("Specify account settings."),
@@ -1998,6 +2113,19 @@ export const model = {
       description: "List Zero Trust lists",
       arguments: z.object({
         type: z.string().optional(),
+        filter: z.string().optional().describe(
+          "Filter the returned lists by one or more `field:value` pairs. Repeat the parameter to apply multiple filters; they are combined with logical AND (a list must satisfy every filter to be returned).  Supported fields and their matching behaviour:   * `name` — case-insensitive substring match on the list name.   * `id` — substring match on the list ID (UUID), with or without dashes.   * `type` — exact match on the list type. Supersedes the legacy `type` query     parameter when both are supplied. Must be one of the valid type values.   * `item_count` — exact integer match on the number of items in the list.  Each entry must match one of the per-field patterns below: the field must be one of `name`, `id`, `type`, or `item_count`; `name`/`id` accept any value, `type` is restricted to the valid list type values, and `item_count` must be a non-negative integer.",
+        ),
+        search: z.string().optional().describe(
+          "Case-insensitive substring match on the list name or description. When combined with `filter`, both must match (logical AND).",
+        ),
+        order_by: z.enum(["name", "created_at", "updated_at", "item_count"])
+          .optional().describe(
+            "Field to sort the returned lists by. When omitted, results are ordered by `created_at` in ascending order (i.e. creation order) for backwards compatibility. Supported values:   * `name` — sort alphabetically by list name.   * `created_at` — sort by creation time; defaults to descending unless `direction` is set.   * `updated_at` — sort by last-modified time; defaults to descending unless `direction` is set.   * `item_count` — sort by number of items in the list.",
+          ),
+        direction: z.enum(["asc", "desc"]).optional().describe(
+          "Sort direction. Applies to the field named in `order_by`; when `order_by` is omitted it applies to the default `created_at` ordering. When `direction` is omitted the default is field-specific: explicitly choosing `created_at` or `updated_at` defaults to descending (newest first); `name` and `item_count` default to ascending; and the default `created_at` ordering used when `order_by` is omitted is ascending (for backwards compatibility).   * `asc` — ascending.   * `desc` — descending.",
+        ),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -2050,6 +2178,61 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+    zero_trust_lists_create_zero_trust_list: {
+      description: "Create Zero Trust list",
+      arguments: z.object({
+        description: z.unknown().optional(),
+        items: z.unknown().optional(),
+        name: z.unknown(),
+        type: z.unknown(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body = args;
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/gateway/lists`,
+          body,
+        );
+
+        // No id in the response and no path parameter to key on: name the
+        // instance by a hash of the request, leaving out secret arguments.
+        const secretArgs = new Set<string>([]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const created = result as { id?: unknown } | null | undefined;
+        const id = sanitizeInstanceName(
+          String(created?.id ?? await shortHash(JSON.stringify(requestKey))),
+        );
+        const handle = await context.writeResource(
+          "zero_trust_lists_create_zero_trust_list",
+          id,
+          result,
+        );
+        context.logger.info(
+          "Created zero_trust_lists_create_zero_trust_list {id}",
+          { id },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
     list_details: {
       description: "Get Zero Trust list details",
       arguments: z.object({
@@ -2085,10 +2268,144 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+    zero_trust_lists_update_zero_trust_list: {
+      description: "Update Zero Trust list",
+      arguments: z.object({
+        list_id: z.string(),
+        description: z.unknown().optional(),
+        items: z.unknown().optional(),
+        name: z.unknown(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["list_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PUT",
+          `/accounts/${accountId}/gateway/lists/${args.list_id}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_lists_update_zero_trust_list",
+          sanitizeInstanceName(String(args.list_id)),
+          result,
+        );
+        context.logger.info(
+          "Updated zero_trust_lists_update_zero_trust_list",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_lists_patch_zero_trust_list: {
+      description: "Patch Zero Trust list.",
+      arguments: z.object({
+        list_id: z.string(),
+        append: z.unknown().optional(),
+        remove: z.array(z.unknown()).optional().describe(
+          "Lists of item values you want to remove.",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["list_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PATCH",
+          `/accounts/${accountId}/gateway/lists/${args.list_id}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_lists_patch_zero_trust_list",
+          sanitizeInstanceName(String(args.list_id)),
+          result,
+        );
+        context.logger.info(
+          "Updated zero_trust_lists_patch_zero_trust_list",
+          {},
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_lists_delete_zero_trust_list: {
+      description: "Delete Zero Trust list",
+      arguments: z.object({
+        list_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        await cfApi(
+          apiToken,
+          "DELETE",
+          `/accounts/${accountId}/gateway/lists/${args.list_id}`,
+        );
+
+        context.logger.info("Deleted resource {id}", { id: args.list_id });
+        return { dataHandles: [] };
+      },
+    },
     list_items: {
       description: "Get Zero Trust list items",
       arguments: z.object({
         list_id: z.string(),
+        page: z.number().optional().describe(
+          "Page number of paginated results.",
+        ),
+        per_page: z.number().optional().describe("Number of items per page."),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -2141,7 +2458,21 @@ export const model = {
     },
     list_zero_trust_gateway_locations: {
       description: "List Zero Trust Gateway locations",
-      arguments: z.object({}),
+      arguments: z.object({
+        filter: z.string().optional().describe(
+          "Filter the returned locations by one or more `field:value` pairs. Repeat the parameter to apply multiple filters; they are combined with logical AND (a location must satisfy every filter to be returned).  Supported fields and their matching behaviour:   * `name` — case-insensitive substring match on the location name.   * `id` — substring match on the location ID (UUID), with or without dashes.   * `is_default` — whether it is the default for the account.  Each entry must match one of the per-field patterns below:   * the field must be one of `name`, `id`, or `is_default`;   * `name`/`id` accept any value;   * `is_default` only accepts `true` or `false`; any other value returns `400`",
+        ),
+        search: z.string().optional().describe(
+          "Case-insensitive substring match on the location name. When combined with `filter`, both must match (logical AND).",
+        ),
+        order_by: z.enum(["name", "created_at", "updated_at"]).optional()
+          .describe(
+            "Field to sort the returned locations by. When omitted, the order of results is unspecified. Supported values:   * `name` — sort alphabetically by location name.   * `created_at` — sort by creation time; defaults to descending unless `direction` is set.   * `updated_at` — sort by last-modified time; defaults to descending unless `direction` is set.",
+          ),
+        direction: z.enum(["asc", "desc"]).optional().describe(
+          "Sort direction. Only takes effect when `order_by` is also provided; it is ignored otherwise. When `direction` is omitted the effective direction is field-specific: `created_at` and `updated_at` default to descending (newest first); `name` defaults to ascending.   * `asc` — ascending.   * `desc` — descending.",
+        ),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -2201,6 +2532,7 @@ export const model = {
       description: "Create a Zero Trust Gateway location",
       arguments: z.object({
         client_default: z.unknown().optional(),
+        dns64_enabled: z.unknown().optional(),
         dns_destination_ips_id: z.unknown().optional(),
         ecs_support: z.unknown().optional(),
         endpoints: z.unknown().optional(),
@@ -2295,6 +2627,7 @@ export const model = {
       arguments: z.object({
         location_id: z.string(),
         client_default: z.unknown().optional(),
+        dns64_enabled: z.unknown().optional(),
         dns_destination_ips_id: z.unknown().optional(),
         ecs_support: z.unknown().optional(),
         endpoints: z.unknown().optional(),
@@ -2554,6 +2887,69 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+    zero_trust_gateway_pacfiles_list: {
+      description: "List PAC files",
+      arguments: z.object({
+        page: z.number().optional().describe(
+          "Page number of paginated results.",
+        ),
+        per_page: z.number().optional().describe("Number of items per page."),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/gateway/pacfiles`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "zero_trust_gateway_pacfiles_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} zero_trust_gateway_pacfiles_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
     create_pacfile: {
       description: "Create a PAC file",
       arguments: z.object({
@@ -2639,6 +3035,52 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+    zero_trust_gateway_pacfiles_update: {
+      description: "Update a Zero Trust Gateway PAC file",
+      arguments: z.object({
+        pacfile_id: z.string(),
+        contents: z.unknown(),
+        description: z.unknown(),
+        name: z.unknown(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["pacfile_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PUT",
+          `/accounts/${accountId}/gateway/pacfiles/${args.pacfile_id}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_gateway_pacfiles_update",
+          sanitizeInstanceName(String(args.pacfile_id)),
+          result,
+        );
+        context.logger.info("Updated zero_trust_gateway_pacfiles_update", {});
+        return { dataHandles: [handle] };
+      },
+    },
     delete: {
       description: "Delete a PAC file",
       arguments: z.object({
@@ -2672,7 +3114,21 @@ export const model = {
     },
     list_proxy_endpoints: {
       description: "List proxy endpoints",
-      arguments: z.object({}),
+      arguments: z.object({
+        filter: z.string().optional().describe(
+          "Filter the returned proxy endpoints by one or more `field:value` pairs. Repeat the parameter to apply multiple filters; they are combined with logical AND (an endpoint must satisfy every filter to be returned).  Supported fields and their matching behaviour:   * `name` — case-insensitive substring match on the endpoint name.   * `id` — substring match on the endpoint ID (UUID), with or without dashes.   * `kind` — exact match on the endpoint kind. The value must be `ip` or `identity`; any other value returns `400`.  Each entry must match one of the per-field patterns below: the field must be one of `name`, `id`, or `kind`; `name`/`id` accept any value, while `kind` only accepts `ip` or `identity`.",
+        ),
+        search: z.string().optional().describe(
+          "Case-insensitive substring match on the endpoint name. When combined with `filter`, both must match (logical AND).",
+        ),
+        order_by: z.enum(["name", "created_at", "updated_at"]).optional()
+          .describe(
+            "Field to sort the returned endpoints by. When omitted, the order of results is unspecified. Supported values:   * `name` — sort alphabetically by endpoint name.   * `created_at` — sort by creation time; defaults to descending unless `direction` is set.   * `updated_at` — sort by last-modified time; defaults to descending unless `direction` is set.",
+          ),
+        direction: z.enum(["asc", "desc"]).optional().describe(
+          "Sort direction. Only takes effect when `order_by` is also provided; it is ignored otherwise. When `direction` is omitted the effective direction is field-specific: `created_at` and `updated_at` default to descending (newest first); `name` defaults to ascending.   * `asc` — ascending.   * `desc` — descending.",
+        ),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -2899,7 +3355,21 @@ export const model = {
     },
     list_zero_trust_gateway_rules: {
       description: "List Zero Trust Gateway rules",
-      arguments: z.object({}),
+      arguments: z.object({
+        filter: z.string().optional().describe(
+          "Filter the returned rules by one or more `field:value` pairs. Repeat the parameter to combine filters with logical AND.  Supported fields are `name`, `id`, `action`, `enabled`, `source_account`, `is_shared`, `filters`, and `expression` (max 1024 bytes). The `source_account` value is matched as a normalized UUID substring. The `filters` value must be one of the rule filter names and matches a member of the rule's `filters` array. The `expression` filter performs a case-insensitive literal substring match across traffic, identity, and device posture expressions.",
+        ),
+        search: z.string().optional().describe(
+          "Case-insensitive substring search across rule name and description.",
+        ),
+        order_by: z.enum(["name", "created_at", "updated_at", "precedence"])
+          .optional().describe(
+            "Field to sort the returned rules by. Supported values are `name`, `created_at`, `updated_at`, and `precedence`.",
+          ),
+        direction: z.enum(["asc", "desc"]).optional().describe(
+          "Sort direction. When `order_by` is omitted, this controls the direction of the existing precedence ordering. Shared rules remain first in either direction. Accepted values are `asc` and `desc`.",
+        ),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {

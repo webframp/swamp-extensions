@@ -1576,6 +1576,14 @@ const AccessAppPoliciesItemSchema = z.union([
     policy_resolution_account_id: z.unknown().optional(),
     require: z.unknown().optional(),
     updated_at: z.unknown().optional(),
+    approval_groups: z.unknown().optional(),
+    approval_required: z.unknown().optional(),
+    connection_rules: z.unknown().optional(),
+    isolation_required: z.unknown().optional(),
+    mfa_config: z.unknown().optional(),
+    purpose_justification_prompt: z.unknown().optional(),
+    purpose_justification_required: z.unknown().optional(),
+    session_duration: z.unknown().optional(),
     account_id: z.unknown().optional(),
     precedence: z.unknown().optional(),
   }),
@@ -1589,6 +1597,8 @@ const AccessAppPoliciesItemSchema = z.union([
     policy_resolution_account_id: z.unknown().optional(),
     require: z.unknown().optional(),
     updated_at: z.unknown().optional(),
+    connection_rules: z.unknown().optional(),
+    mfa_config: z.unknown().optional(),
   }),
 ]);
 
@@ -1615,6 +1625,14 @@ const CreateAnAccessPolicySchema = z.union([
     policy_resolution_account_id: z.unknown().optional(),
     require: z.unknown().optional(),
     updated_at: z.unknown().optional(),
+    approval_groups: z.unknown().optional(),
+    approval_required: z.unknown().optional(),
+    connection_rules: z.unknown().optional(),
+    isolation_required: z.unknown().optional(),
+    mfa_config: z.unknown().optional(),
+    purpose_justification_prompt: z.unknown().optional(),
+    purpose_justification_required: z.unknown().optional(),
+    session_duration: z.unknown().optional(),
     account_id: z.unknown().optional(),
     precedence: z.unknown().optional(),
   }),
@@ -1628,6 +1646,8 @@ const CreateAnAccessPolicySchema = z.union([
     policy_resolution_account_id: z.unknown().optional(),
     require: z.unknown().optional(),
     updated_at: z.unknown().optional(),
+    connection_rules: z.unknown().optional(),
+    mfa_config: z.unknown().optional(),
   }),
 ]);
 
@@ -1642,6 +1662,14 @@ const UpdateAccessPoliciesConvertReusableSchema = z.union([
     policy_resolution_account_id: z.unknown().optional(),
     require: z.unknown().optional(),
     updated_at: z.unknown().optional(),
+    approval_groups: z.unknown().optional(),
+    approval_required: z.unknown().optional(),
+    connection_rules: z.unknown().optional(),
+    isolation_required: z.unknown().optional(),
+    mfa_config: z.unknown().optional(),
+    purpose_justification_prompt: z.unknown().optional(),
+    purpose_justification_required: z.unknown().optional(),
+    session_duration: z.unknown().optional(),
     account_id: z.unknown().optional(),
     precedence: z.unknown().optional(),
   }),
@@ -1655,6 +1683,8 @@ const UpdateAccessPoliciesConvertReusableSchema = z.union([
     policy_resolution_account_id: z.unknown().optional(),
     require: z.unknown().optional(),
     updated_at: z.unknown().optional(),
+    connection_rules: z.unknown().optional(),
+    mfa_config: z.unknown().optional(),
   }),
 ]);
 
@@ -1886,7 +1916,7 @@ const CreateAnAccessGroupSchema = z.object({
 
 const AccessIdentityProvidersItemSchema = z.union([
   z.object({
-    config: z.object({}).optional(),
+    config: z.object({}).passthrough().optional(),
     id: z.unknown().optional(),
     name: z.unknown().optional(),
     read_only: z.boolean().optional(),
@@ -2640,6 +2670,26 @@ const GetScimUserResourceSchema = z.object({
   ),
 }).passthrough();
 
+const AccessIdpFederationGrantsListItemSchema = z.object({
+  created_at: z.unknown().optional(),
+  id: z.unknown().optional().describe("UID of the IdP federation grant."),
+  idp_id: z.string().optional().describe(
+    "UID of the identity provider being federated.",
+  ),
+}).passthrough();
+
+const AccessIdpFederationGrantsListSchema = z.object({
+  items: z.array(AccessIdpFederationGrantsListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 const CreateSchema = z.object({
   created_at: z.unknown().optional(),
   id: z.unknown().optional().describe("UID of the IdP federation grant."),
@@ -2691,6 +2741,61 @@ const GetAccessAuthenticationLogsSchema = z.object({
     "Extension that collected this data",
   ),
 });
+
+const AccessJitRequestLogsListItemSchema = z.object({
+  app_aud: z.string().optional().describe(
+    "Audience of the Access application.",
+  ),
+  app_hostname: z.string().optional(),
+  approvals_received: z.number().int().optional().describe(
+    "Number of unique actors who approved the request.",
+  ),
+  approver_emails: z.array(z.string()).optional().describe(
+    "Unique actors who approved the request.",
+  ),
+  created_at: z.unknown().optional(),
+  expires_at: z.unknown().optional(),
+  knock_request_id: z.string().optional().describe(
+    "Unique identifier for the JIT request.",
+  ),
+  purpose_justification: z.string().optional(),
+  requester_email: z.string().optional(),
+  status: z.unknown().optional(),
+}).passthrough();
+
+const AccessJitRequestLogsListSchema = z.object({
+  items: z.array(AccessJitRequestLogsListItemSchema),
+  truncated: z.boolean(),
+  fetchedAt: z.string(),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const AccessJitRequestLogsGetSchema = z.object({
+  app_aud: z.string().optional().describe(
+    "Audience of the Access application.",
+  ),
+  app_hostname: z.string().optional(),
+  approvals_received: z.number().int().optional().describe(
+    "Number of unique actors who approved the request.",
+  ),
+  approver_emails: z.array(z.string()).optional().describe(
+    "Unique actors who approved the request.",
+  ),
+  created_at: z.unknown().optional(),
+  expires_at: z.unknown().optional(),
+  knock_request_id: z.string().optional().describe(
+    "Unique identifier for the JIT request.",
+  ),
+  purpose_justification: z.string().optional(),
+  requester_email: z.string().optional(),
+  status: z.unknown().optional(),
+  events: z.array(z.unknown()).optional(),
+}).passthrough();
 
 const AccessScimUpdateLogsItemSchema = z.object({
   cf_resource_id: z.string().optional().describe(
@@ -2820,6 +2925,14 @@ const AccessReusablePoliciesItemSchema = z.object({
   policy_resolution_account_id: z.unknown().optional(),
   require: z.unknown().optional(),
   updated_at: z.unknown().optional(),
+  approval_groups: z.unknown().optional(),
+  approval_required: z.unknown().optional(),
+  connection_rules: z.unknown().optional(),
+  isolation_required: z.unknown().optional(),
+  mfa_config: z.unknown().optional(),
+  purpose_justification_prompt: z.unknown().optional(),
+  purpose_justification_required: z.unknown().optional(),
+  session_duration: z.unknown().optional(),
   account_id: z.unknown().optional(),
   app_count: z.unknown().optional(),
   reusable: z.union([z.literal(true)]).optional(),
@@ -2847,6 +2960,14 @@ const CreateAnAccessReusablePolicySchema = z.object({
   policy_resolution_account_id: z.unknown().optional(),
   require: z.unknown().optional(),
   updated_at: z.unknown().optional(),
+  approval_groups: z.unknown().optional(),
+  approval_required: z.unknown().optional(),
+  connection_rules: z.unknown().optional(),
+  isolation_required: z.unknown().optional(),
+  mfa_config: z.unknown().optional(),
+  purpose_justification_prompt: z.unknown().optional(),
+  purpose_justification_required: z.unknown().optional(),
+  session_duration: z.unknown().optional(),
   account_id: z.unknown().optional(),
   app_count: z.unknown().optional(),
   reusable: z.union([z.literal(true)]).optional(),
@@ -3158,6 +3279,48 @@ const GetUsersSchema = z.object({
   ),
 });
 
+const ZeroTrustUsersCreateUserSchema = z.object({
+  access_seat: z.unknown().optional(),
+  active_device_count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  email: z.unknown().optional(),
+  gateway_seat: z.unknown().optional(),
+  id: z.unknown().optional(),
+  last_successful_login: z.unknown().optional(),
+  name: z.unknown().optional(),
+  seat_uid: z.unknown().optional(),
+  uid: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustUsersGetUserSchema = z.object({
+  access_seat: z.unknown().optional(),
+  active_device_count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  email: z.unknown().optional(),
+  gateway_seat: z.unknown().optional(),
+  id: z.unknown().optional(),
+  last_successful_login: z.unknown().optional(),
+  name: z.unknown().optional(),
+  seat_uid: z.unknown().optional(),
+  uid: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
+const ZeroTrustUsersUpdateUserSchema = z.object({
+  access_seat: z.unknown().optional(),
+  active_device_count: z.unknown().optional(),
+  created_at: z.unknown().optional(),
+  email: z.unknown().optional(),
+  gateway_seat: z.unknown().optional(),
+  id: z.unknown().optional(),
+  last_successful_login: z.unknown().optional(),
+  name: z.unknown().optional(),
+  seat_uid: z.unknown().optional(),
+  uid: z.unknown().optional(),
+  updated_at: z.unknown().optional(),
+}).passthrough();
+
 const GetActiveSessionsItemSchema = z.object({
   expiration: z.number().int().optional(),
   metadata: z.object({
@@ -3281,7 +3444,7 @@ const GetLastSeenIdentitySchema = z.object({
 /** Cloudflare Access (Zero Trust) — applications, policies, identity providers, certificates */
 export const model = {
   type: "@webframp/cloudflare/access",
-  version: "2026.11.26.1",
+  version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
 
   upgrades: [
@@ -3365,6 +3528,12 @@ export const model = {
     },
     {
       toVersion: "2026.11.26.1",
+      description:
+        "Regenerated by codegen; stored attributes unchanged, no migration required",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
       description:
         "Regenerated by codegen; stored attributes unchanged, no migration required",
       upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -3600,6 +3769,12 @@ export const model = {
       lifetime: "infinite" as const,
       garbageCollection: 20,
     },
+    "access_idp_federation_grants_list": {
+      description: "List IdP federation grants",
+      schema: AccessIdpFederationGrantsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
     "create": {
       description: "Create an IdP federation grant",
       schema: CreateSchema,
@@ -3629,6 +3804,18 @@ export const model = {
       schema: GetAccessAuthenticationLogsSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
+    },
+    "access_jit_request_logs_list": {
+      description: "List Access JIT request logs",
+      schema: AccessJitRequestLogsListSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    "access_jit_request_logs_get": {
+      description: "Get an Access JIT request log",
+      schema: AccessJitRequestLogsGetSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
     },
     "access_scim_update_logs": {
       description: "List Access SCIM update logs",
@@ -3803,6 +3990,24 @@ export const model = {
       schema: GetUsersSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
+    },
+    "zero_trust_users_create_user": {
+      description: "Create a user",
+      schema: ZeroTrustUsersCreateUserSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_users_get_user": {
+      description: "Get a user",
+      schema: ZeroTrustUsersGetUserSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    "zero_trust_users_update_user": {
+      description: "Update a user",
+      schema: ZeroTrustUsersUpdateUserSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
     },
     "get_active_sessions": {
       description: "Get active sessions",
@@ -4111,6 +4316,9 @@ export const model = {
             "^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9])$",
           ),
         ).describe("Hostname where the MCP portal is available."),
+        id: z.string().min(1).max(32).regex(
+          new RegExp("^[a-z0-9_]+(?:-[a-z0-9_]+)*$"),
+        ).describe("Unique identifier for the MCP portal."),
         name: z.string().max(350).describe("Display name for the MCP portal."),
         secure_web_gateway: z.boolean().optional().describe(
           "Route outbound MCP traffic through Zero Trust Secure Web Gateway.",
@@ -4447,6 +4655,9 @@ export const model = {
           "Optional description of the MCP server.",
         ),
         hostname: z.string().describe("URL of the upstream MCP endpoint."),
+        id: z.string().min(1).max(32).regex(
+          new RegExp("^[a-z0-9]+(?:-[a-z0-9]+)*$"),
+        ).describe("Unique identifier for the MCP server."),
         is_shared_oauth_callback_enabled: z.boolean().optional().describe(
           "When true, per-user authorization uses the shared Cloudflare callback URL as ...",
         ),
@@ -4811,7 +5022,316 @@ export const model = {
     },
     access_applications_add_an_application: {
       description: "Add an Access application",
-      arguments: z.object({}),
+      arguments: z.object({
+        body: z.union([
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown(),
+            self_hosted_domains: z.unknown().optional(),
+            type: z.unknown(),
+            user_populations: z.array(z.unknown()),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            saas_app: z.union([z.unknown(), z.unknown()]).optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            tags: z.unknown().optional(),
+            type: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            app_launcher_logo_url: z.unknown().optional(),
+            bg_color: z.unknown().optional(),
+            footer_links: z.unknown().optional(),
+            header_bg_color: z.unknown().optional(),
+            landing_page_design: z.unknown().optional(),
+            skip_app_launcher_login_page: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().regex(
+              new RegExp(
+                "^[A-Za-z0-9]{10}\\.proxy\\.cloudflare-gateway\\.com$",
+              ),
+            ).optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            app_launcher_visible: z.unknown().optional(),
+            domain: z.string().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            session_duration: z.string().optional(),
+            type: z.unknown(),
+            target_criteria: z.array(z.unknown()),
+            policies: z.array(z.unknown()).optional(),
+          }).passthrough(),
+          z.object({
+            target_criteria: z.array(z.unknown()),
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            session_duration: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            session_duration: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+        ]),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -4828,11 +5348,13 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
+        const body = args.body;
+
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
           "POST",
           `/accounts/${accountId}/access/apps`,
-          args,
+          body,
         );
 
         // Secrets swamp cannot move into a vault (inside lists, maps or
@@ -5010,6 +5532,314 @@ export const model = {
       description: "Update an Access application",
       arguments: z.object({
         app_id: z.string(),
+        body: z.union([
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown(),
+            self_hosted_domains: z.unknown().optional(),
+            type: z.unknown(),
+            user_populations: z.array(z.unknown()),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            saas_app: z.union([z.unknown(), z.unknown()]).optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            tags: z.unknown().optional(),
+            type: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            app_launcher_logo_url: z.unknown().optional(),
+            bg_color: z.unknown().optional(),
+            footer_links: z.unknown().optional(),
+            header_bg_color: z.unknown().optional(),
+            landing_page_design: z.unknown().optional(),
+            skip_app_launcher_login_page: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            domain: z.string().regex(
+              new RegExp(
+                "^[A-Za-z0-9]{10}\\.proxy\\.cloudflare-gateway\\.com$",
+              ),
+            ).optional(),
+            name: z.string().optional(),
+            session_duration: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            app_launcher_visible: z.unknown().optional(),
+            domain: z.string().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            session_duration: z.string().optional(),
+            type: z.unknown(),
+            target_criteria: z.array(z.unknown()),
+            policies: z.array(z.unknown()).optional(),
+          }).passthrough(),
+          z.object({
+            target_criteria: z.array(z.unknown()),
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allow_iframe: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            app_launcher_visible: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            cors_headers: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown(),
+            eager_redirect_cookie_setting: z.unknown().optional(),
+            enable_binding_cookie: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            path_cookie_attribute: z.unknown().optional(),
+            read_service_tokens_from_header: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            self_hosted_domains: z.unknown().optional(),
+            service_auth_401_redirect: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+            skip_interstitial: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            use_clientless_isolation_app_launcher_url: z.unknown().optional(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            session_duration: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+          z.object({
+            allow_authenticate_via_warp: z.unknown().optional(),
+            allowed_idps: z.unknown().optional(),
+            auto_redirect_to_identity: z.unknown().optional(),
+            custom_deny_message: z.unknown().optional(),
+            custom_deny_url: z.unknown().optional(),
+            custom_non_identity_deny_url: z.unknown().optional(),
+            custom_pages: z.unknown().optional(),
+            destinations: z.unknown().optional(),
+            domain: z.unknown().optional(),
+            http_only_cookie_attribute: z.unknown().optional(),
+            logo_url: z.unknown().optional(),
+            name: z.unknown().optional(),
+            oauth_configuration: z.unknown().optional(),
+            options_preflight_bypass: z.unknown().optional(),
+            same_site_cookie_attribute: z.unknown().optional(),
+            scim_config: z.unknown().optional().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            session_duration: z.unknown().optional(),
+            tags: z.unknown().optional(),
+            type: z.unknown(),
+            policies: z.array(z.union([z.unknown(), z.unknown(), z.unknown()]))
+              .optional(),
+          }).passthrough(),
+        ]),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -5027,11 +5857,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body: Record<string, unknown> = {};
-        const excludeKeys = new Set(["app_id"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (!excludeKeys.has(k)) body[k] = v;
-        }
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -5279,6 +6105,35 @@ export const model = {
       description: "Create an Access application policy",
       arguments: z.object({
         app_id: z.string().describe("The application ID."),
+        body: z.union([
+          z.object({
+            precedence: z.unknown().optional(),
+            decision: z.unknown(),
+            exclude: z.unknown().optional(),
+            include: z.unknown(),
+            name: z.unknown(),
+            policy_resolution_account_id: z.unknown().optional(),
+            require: z.unknown().optional(),
+            approval_groups: z.unknown().optional(),
+            approval_required: z.unknown().optional(),
+            connection_rules: z.unknown().optional(),
+            isolation_required: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            purpose_justification_prompt: z.unknown().optional(),
+            purpose_justification_required: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+          }),
+          z.object({
+            decision: z.unknown(),
+            exclude: z.unknown().optional(),
+            include: z.unknown(),
+            name: z.unknown(),
+            policy_resolution_account_id: z.unknown().optional(),
+            require: z.unknown().optional(),
+            connection_rules: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+          }),
+        ]),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -5296,11 +6151,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body: Record<string, unknown> = {};
-        const excludeKeys = new Set(["app_id"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (!excludeKeys.has(k)) body[k] = v;
-        }
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -5359,6 +6210,35 @@ export const model = {
       arguments: z.object({
         app_id: z.string().describe("The application ID."),
         policy_id: z.string().describe("The policy ID."),
+        body: z.union([
+          z.object({
+            precedence: z.unknown().optional(),
+            decision: z.unknown(),
+            exclude: z.unknown().optional(),
+            include: z.unknown(),
+            name: z.unknown(),
+            policy_resolution_account_id: z.unknown().optional(),
+            require: z.unknown().optional(),
+            approval_groups: z.unknown().optional(),
+            approval_required: z.unknown().optional(),
+            connection_rules: z.unknown().optional(),
+            isolation_required: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+            purpose_justification_prompt: z.unknown().optional(),
+            purpose_justification_required: z.unknown().optional(),
+            session_duration: z.unknown().optional(),
+          }),
+          z.object({
+            decision: z.unknown(),
+            exclude: z.unknown().optional(),
+            include: z.unknown(),
+            name: z.unknown(),
+            policy_resolution_account_id: z.unknown().optional(),
+            require: z.unknown().optional(),
+            connection_rules: z.unknown().optional(),
+            mfa_config: z.unknown().optional(),
+          }),
+        ]),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -5376,11 +6256,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body: Record<string, unknown> = {};
-        const excludeKeys = new Set(["app_id", "policy_id"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (!excludeKeys.has(k)) body[k] = v;
-        }
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -5545,6 +6421,49 @@ export const model = {
         );
 
         context.logger.info("Executed update_access_application_settings", {});
+        return { dataHandles: [] };
+      },
+    },
+    access_applications_patch_update_access_application_settings: {
+      description: "Update Access application settings",
+      arguments: z.object({
+        app_id: z.string(),
+        allow_iframe: z.unknown().optional(),
+        skip_interstitial: z.unknown().optional(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["app_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        await cfApi(
+          apiToken,
+          "PATCH",
+          `/accounts/${accountId}/access/apps/${args.app_id}/settings`,
+          body,
+        );
+
+        context.logger.info(
+          "Executed access_applications_patch_update_access_application_settings",
+          {},
+        );
         return { dataHandles: [] };
       },
     },
@@ -6675,7 +7594,691 @@ export const model = {
     },
     access_identity_providers_add_an_access_identity_provider: {
       description: "Add an Access identity provider",
-      arguments: z.object({}),
+      arguments: z.object({
+        body: z.union([
+          z.object({
+            config: z.object({}).passthrough().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.object({
+              client_id: z.string().optional(),
+              client_secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              issuer_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["duo"]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.object({
+              attributes: z.array(z.string()).optional(),
+              email_attribute_name: z.string().optional(),
+              enable_encryption: z.boolean().optional().default(false),
+              force_authn: z.boolean().optional().default(false),
+              header_attributes: z.array(z.object({
+                attribute_name: z.string().optional(),
+                header_name: z.string().optional(),
+              })).optional(),
+              idp_public_certs: z.array(z.string()).optional(),
+              issuer_url: z.string().optional(),
+              max_sso_url_length: z.number().int().min(512).max(100000)
+                .optional(),
+              metadata_url: z.string().optional(),
+              sign_request: z.boolean().optional().default(false),
+              sso_target_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.object({
+              redirect_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["onetimepin"]),
+          }),
+          z.object({
+            config: z.object({
+              redirect_url: z.string().optional(),
+              restrict_to_account_members: z.boolean().optional().default(
+                false,
+              ),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["cloudflare"]),
+          }),
+          z.object({
+            config: z.object({
+              login_page_auto_prompt: z.boolean().optional().default(false),
+              redirect_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["passkeys"]),
+          }),
+        ]),
+      }),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -6692,11 +8295,13 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
+        const body = args.body;
+
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
           "POST",
           `/accounts/${accountId}/access/identity_providers`,
-          args,
+          body,
         );
 
         const handle = await context.writeResource(
@@ -6750,6 +8355,689 @@ export const model = {
       description: "Update an Access identity provider",
       arguments: z.object({
         identity_provider_id: z.string(),
+        body: z.union([
+          z.object({
+            config: z.object({}).passthrough().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.object({
+              client_id: z.string().optional(),
+              client_secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              issuer_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["duo"]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.object({
+              attributes: z.array(z.string()).optional(),
+              email_attribute_name: z.string().optional(),
+              enable_encryption: z.boolean().optional().default(false),
+              force_authn: z.boolean().optional().default(false),
+              header_attributes: z.array(z.object({
+                attribute_name: z.string().optional(),
+                header_name: z.string().optional(),
+              })).optional(),
+              idp_public_certs: z.array(z.string()).optional(),
+              issuer_url: z.string().optional(),
+              max_sso_url_length: z.number().int().min(512).max(100000)
+                .optional(),
+              metadata_url: z.string().optional(),
+              sign_request: z.boolean().optional().default(false),
+              sso_target_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.unknown().describe(
+              "Secret: pass a vault.get expression, never a literal value.",
+            ).meta({ sensitive: true }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum([
+              "onetimepin",
+              "azureAD",
+              "saml",
+              "centrify",
+              "facebook",
+              "github",
+              "google-apps",
+              "google",
+              "linkedin",
+              "oidc",
+              "duo",
+              "okta",
+              "onelogin",
+              "pingone",
+              "yandex",
+              "cloudflare",
+              "passkeys",
+            ]),
+          }),
+          z.object({
+            config: z.object({
+              redirect_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["onetimepin"]),
+          }),
+          z.object({
+            config: z.object({
+              redirect_url: z.string().optional(),
+              restrict_to_account_members: z.boolean().optional().default(
+                false,
+              ),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["cloudflare"]),
+          }),
+          z.object({
+            config: z.object({
+              login_page_auto_prompt: z.boolean().optional().default(false),
+              redirect_url: z.string().optional(),
+            }),
+            id: z.unknown().optional(),
+            name: z.unknown(),
+            read_only: z.boolean().optional(),
+            saml_certificate_set: z.unknown().optional(),
+            saml_certificate_set_id: z.string().optional(),
+            scim_config: z.object({
+              enabled: z.boolean().optional().default(false),
+              identity_update_behavior: z.enum([
+                "automatic",
+                "reauth",
+                "no_action",
+              ]).optional().default("no_action"),
+              scim_base_url: z.string().optional(),
+              seat_deprovision: z.boolean().optional().default(false),
+              secret: z.string().optional().describe(
+                "Secret: pass a vault.get expression, never a literal value.",
+              ).meta({ sensitive: true }),
+              user_deprovision: z.boolean().optional().default(false),
+            }).optional(),
+            type: z.enum(["passkeys"]),
+          }),
+        ]),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -6767,11 +9055,7 @@ export const model = {
       ) => {
         const { apiToken, accountId } = context.globalArgs;
 
-        const body: Record<string, unknown> = {};
-        const excludeKeys = new Set(["identity_provider_id"]);
-        for (const [k, v] of Object.entries(args)) {
-          if (!excludeKeys.has(k)) body[k] = v;
-        }
+        const body = args.body;
 
         const result = await cfApi<Record<string, unknown>>(
           apiToken,
@@ -7135,6 +9419,64 @@ export const model = {
         return { dataHandles: [] };
       },
     },
+    access_idp_federation_grants_list: {
+      description: "List IdP federation grants",
+      arguments: z.object({}),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/access/idp_federation_grants`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "access_idp_federation_grants_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} access_idp_federation_grants_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
     create: {
       description: "Create an IdP federation grant",
       arguments: z.object({
@@ -7465,6 +9807,111 @@ export const model = {
         context.logger.info("Found {count} get_access_authentication_logs", {
           count: results.length,
         });
+        return { dataHandles: [handle] };
+      },
+    },
+    access_jit_request_logs_list: {
+      description: "List Access JIT request logs",
+      arguments: z.object({
+        per_page: z.number().optional(),
+        status: z.string().optional(),
+        search: z.string().optional().describe(
+          "Case-insensitive search over request ID, requester email, application audience, and application hostname.",
+        ),
+        since: z.string().optional().describe(
+          "The earliest request timestamp to query. Defaults to 366 days before the current time.",
+        ),
+        until: z.string().optional().describe(
+          "The latest request timestamp to query. Defaults to the current time.",
+        ),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const startMs = Date.now();
+        const params: Record<string, string> = {};
+        const excludeKeys = new Set(["page", "per_page"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (v !== undefined && !excludeKeys.has(k)) params[k] = String(v);
+        }
+
+        const { results, truncated } = await cfApiPaginated<
+          Record<string, unknown>
+        >(
+          apiToken,
+          `/accounts/${accountId}/access/logs/jit_requests`,
+          params,
+        );
+
+        if (truncated) {
+          context.logger.info(
+            "WARNING: results truncated at {count} (pagination cap)",
+            { count: results.length },
+          );
+        }
+
+        const handle = await context.writeResource(
+          "access_jit_request_logs_list",
+          "main",
+          {
+            items: results,
+            truncated,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+
+        context.logger.info("Found {count} access_jit_request_logs_list", {
+          count: results.length,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    access_jit_request_logs_get: {
+      description: "Get an Access JIT request log",
+      arguments: z.object({
+        knock_request_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/access/logs/jit_requests/${args.knock_request_id}`,
+        );
+
+        const handle = await context.writeResource(
+          "access_jit_request_logs_get",
+          sanitizeInstanceName(String(args.knock_request_id)),
+          result,
+        );
+        context.logger.info("Fetched access_jit_request_logs_get", {});
         return { dataHandles: [handle] };
       },
     },
@@ -8125,6 +10572,14 @@ export const model = {
         name: z.unknown(),
         policy_resolution_account_id: z.unknown().optional(),
         require: z.unknown().optional(),
+        approval_groups: z.unknown().optional(),
+        approval_required: z.unknown().optional(),
+        connection_rules: z.unknown().optional(),
+        isolation_required: z.unknown().optional(),
+        mfa_config: z.unknown().optional(),
+        purpose_justification_prompt: z.unknown().optional(),
+        purpose_justification_required: z.unknown().optional(),
+        session_duration: z.unknown().optional(),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -8215,6 +10670,14 @@ export const model = {
         name: z.unknown(),
         policy_resolution_account_id: z.unknown().optional(),
         require: z.unknown().optional(),
+        approval_groups: z.unknown().optional(),
+        approval_required: z.unknown().optional(),
+        connection_rules: z.unknown().optional(),
+        isolation_required: z.unknown().optional(),
+        mfa_config: z.unknown().optional(),
+        purpose_justification_prompt: z.unknown().optional(),
+        purpose_justification_required: z.unknown().optional(),
+        session_duration: z.unknown().optional(),
       }),
       execute: async (
         args: Record<string, unknown>,
@@ -9407,7 +11870,7 @@ export const model = {
           "The SCIM schemas that apply to this resource.",
         ),
         userName: z.string().optional(),
-      }),
+      }).passthrough(),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -9497,7 +11960,7 @@ export const model = {
           "The SCIM schemas that apply to this resource.",
         ),
         userName: z.string().optional(),
-      }),
+      }).passthrough(),
       execute: async (
         args: Record<string, unknown>,
         context: {
@@ -9549,7 +12012,12 @@ export const model = {
             z.number(),
             z.boolean(),
             z.array(
-              z.union([z.string(), z.boolean(), z.number(), z.object({})]),
+              z.union([
+                z.string(),
+                z.boolean(),
+                z.number(),
+                z.object({}).passthrough(),
+              ]),
             ),
             z.record(z.string(), z.unknown()),
           ]).optional(),
@@ -9682,6 +12150,175 @@ export const model = {
           count: results.length,
         });
         return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_create_user: {
+      description: "Create a user",
+      arguments: z.object({
+        email: z.unknown(),
+        name: z.unknown().optional(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body = args;
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "POST",
+          `/accounts/${accountId}/access/users`,
+          body,
+        );
+
+        // No id in the response and no path parameter to key on: name the
+        // instance by a hash of the request, leaving out secret arguments.
+        const secretArgs = new Set<string>([]);
+        const requestKey = Object.entries(args)
+          .filter(([k]) => !secretArgs.has(k))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const created = result as
+          | { id?: unknown; uid?: unknown }
+          | null
+          | undefined;
+        const id = sanitizeInstanceName(
+          String(
+            created?.id ?? created?.uid ??
+              await shortHash(JSON.stringify(requestKey)),
+          ),
+        );
+        const handle = await context.writeResource(
+          "zero_trust_users_create_user",
+          id,
+          result,
+        );
+        context.logger.info("Created zero_trust_users_create_user {id}", {
+          id,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_get_user: {
+      description: "Get a user",
+      arguments: z.object({
+        user_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "GET",
+          `/accounts/${accountId}/access/users/${args.user_id}`,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_users_get_user",
+          sanitizeInstanceName(String(args.user_id)),
+          result,
+        );
+        context.logger.info("Fetched zero_trust_users_get_user", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_update_user: {
+      description: "Update a user",
+      arguments: z.object({
+        user_id: z.string(),
+        email: z.unknown(),
+        name: z.unknown(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        const body: Record<string, unknown> = {};
+        const excludeKeys = new Set(["user_id"]);
+        for (const [k, v] of Object.entries(args)) {
+          if (!excludeKeys.has(k)) body[k] = v;
+        }
+
+        const result = await cfApi<Record<string, unknown>>(
+          apiToken,
+          "PUT",
+          `/accounts/${accountId}/access/users/${args.user_id}`,
+          body,
+        );
+
+        const handle = await context.writeResource(
+          "zero_trust_users_update_user",
+          sanitizeInstanceName(String(args.user_id)),
+          result,
+        );
+        context.logger.info("Updated zero_trust_users_update_user", {});
+        return { dataHandles: [handle] };
+      },
+    },
+    zero_trust_users_delete_user: {
+      description: "Delete a user",
+      arguments: z.object({
+        user_id: z.string(),
+      }),
+      execute: async (
+        args: Record<string, unknown>,
+        context: {
+          globalArgs: Record<string, string>;
+          writeResource: (
+            spec: string,
+            instance: string,
+            data: unknown,
+          ) => Promise<{ name: string }>;
+          logger: {
+            info: (msg: string, props: Record<string, unknown>) => void;
+          };
+        },
+      ) => {
+        const { apiToken, accountId } = context.globalArgs;
+
+        await cfApi(
+          apiToken,
+          "DELETE",
+          `/accounts/${accountId}/access/users/${args.user_id}`,
+        );
+
+        context.logger.info("Deleted resource {id}", { id: args.user_id });
+        return { dataHandles: [] };
       },
     },
     get_active_sessions: {

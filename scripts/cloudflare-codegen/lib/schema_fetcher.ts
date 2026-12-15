@@ -203,7 +203,12 @@ export function resolveSchema(
       properties: {},
       required: [],
     };
-    for (const sub of schema.allOf) {
+    // A schema's own properties sit beside its allOf (`allOf: [base],
+    // properties: {extra}`) and apply on top of the composed parts.
+    const own: SchemaObject = {};
+    if (schema.properties) own.properties = schema.properties;
+    if (schema.required) own.required = schema.required;
+    for (const sub of [...schema.allOf, own]) {
       const resolved = resolveSchema(spec, sub, new Set(visited));
       if (resolved.properties) {
         merged.properties = { ...merged.properties, ...resolved.properties };
@@ -212,6 +217,11 @@ export function resolveSchema(
         merged.required = [
           ...new Set([...(merged.required ?? []), ...resolved.required]),
         ];
+      }
+      // Keep whether the composed object accepts undeclared keys: a map part
+      // (`additionalProperties`) must not turn into a closed empty object.
+      if (resolved.additionalProperties && !merged.additionalProperties) {
+        merged.additionalProperties = resolved.additionalProperties;
       }
     }
     if (merged.required?.length === 0) delete merged.required;
