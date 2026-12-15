@@ -103,11 +103,11 @@ names are operator inputs.
 
 ## Workflow: `@webframp/bootstrap-swamp-serve-fleet`
 
-Linear DAG, phases as above, `approval` step before `cutover`,
-`autoResume:
-true`. Inputs mirror global args with generic defaults; secrets as
-`vault.get` refs. Mirrors `aurora-datastore-bootstrap`'s provisioner+workflow
-shape.
+Linear DAG, phases as above, `manual_approval` step (`approve-cutover`) before
+`cutover`, `autoResume:
+true`. Inputs mirror global args with generic defaults;
+secrets as `vault.get` refs. Mirrors `aurora-datastore-bootstrap`'s
+provisioner+workflow shape.
 
 ## What stays a documented prerequisite
 

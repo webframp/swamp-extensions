@@ -94,8 +94,8 @@ jobs:
           Operator confirms the running, data-promoted fleet is correct before
           serve claims the datastore. This is the one irreversible step.
         task:
-          type: approval
-          message: >-
+          type: manual_approval
+          prompt: >-
             The orchestrator and workers are running and local data has been
             promoted to the shared datastore. Approve to let serve CLAIM the
             datastore (team mode) and restart serve. This step is hard to

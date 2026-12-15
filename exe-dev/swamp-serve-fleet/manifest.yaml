@@ -1,7 +1,7 @@
 manifestVersion: 1
 name: "@webframp/exe-dev/swamp-serve-fleet"
 license: Apache-2.0
-version: "2026.11.20.1"
+version: "2026.12.15.1"
 description: |
   One-shot bootstrap for a `swamp serve` orchestrator + remote worker fleet on
   exe.dev, run from an operator's local workstation. Creates the orchestrator
@@ -58,7 +58,7 @@ description: |
   swamp workflow run @webframp/bootstrap-swamp-serve-fleet \
     --input migrate_vaults='["gitlab"]' --input vault_type=@zts/aws-ssm
   # the run suspends at the approval gate; approve to cut over:
-  swamp workflow approve @webframp/bootstrap-swamp-serve-fleet --run <id>
+  swamp workflow approve @webframp/bootstrap-swamp-serve-fleet approve-cutover --run <id>
   ```
 
   See the bundled README for the full configuration shape and gotchas.

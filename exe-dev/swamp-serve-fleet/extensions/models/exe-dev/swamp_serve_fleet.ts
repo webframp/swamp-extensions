@@ -782,7 +782,7 @@ export function buildEnsureWorkerTokenCmd(opts: {
 
 export const model = {
   type: "@webframp/exe-dev/swamp-serve-fleet",
-  version: "2026.11.20.1",
+  version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [],
 

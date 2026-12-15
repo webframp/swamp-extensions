@@ -1,4 +1,4 @@
-id: "wf-drift-state-refresh-01"
+id: "192fb11a-569b-4102-815d-ddf7735866a7"
 name: "@webframp/drift-state-refresh"
 description: |
   Refresh upstream models and recompute drift state.

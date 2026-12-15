@@ -493,7 +493,7 @@ const NORMALIZERS: Record<
 /** Unified drift detection model composing upstream observations into queryable state. */
 export const model = {
   type: "@webframp/aws/drift-state",
-  version: "2026.11.29.1",
+  version: "2026.12.15.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -612,6 +612,11 @@ export const model = {
     {
       toVersion: "2026.11.29.1",
       description: "No schema changes — dependency/license maintenance bump",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
+      description: "No schema changes — workflow id fix",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

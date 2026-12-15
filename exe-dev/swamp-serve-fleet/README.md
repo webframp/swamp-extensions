@@ -60,7 +60,7 @@ swamp workflow run @webframp/bootstrap-swamp-serve-fleet \
   --input vault_type=@zts/aws-ssm
 
 # the run suspends at the approval gate once the fleet is up and data promoted:
-swamp workflow approve @webframp/bootstrap-swamp-serve-fleet --run <id>
+swamp workflow approve @webframp/bootstrap-swamp-serve-fleet approve-cutover --run <id>
 ```
 
 ## Phases
