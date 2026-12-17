@@ -142,14 +142,18 @@ function checkedEntries<T>(
     })
   );
   if (bad !== -1) {
+    const problem = requiredKeys.length > 0
+      ? `is not an object with a non-empty ${requiredKeys.join(" and ")}`
+      : "is not an object";
     logger.warn(
-      "Omitting {dataName} for model {modelId}: entry {index} of {field} is not an object with {keys}",
+      "Omitting {dataName} for model {modelId}: entry {index} of {field} {problem}",
       {
         dataName,
         modelId,
         index: bad,
         field,
-        keys: requiredKeys.length > 0 ? requiredKeys.join(" and ") : "fields",
+        problem,
+        requiredKeys,
       },
     );
     return null;

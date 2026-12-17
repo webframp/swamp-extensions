@@ -491,8 +491,13 @@ Deno.test("omits a posture with a bad control entry but keeps every other sectio
     // The omitted posture's fetchedAt does not count toward capturedAt.
     assertEquals(result.json.capturedAt, "2026-12-17T10:00:00.000Z");
     assertEquals(
-      warnings.map((w) => [w.dataName, w.field, w.index, w.keys]),
-      [["securityPosture", "controls", 1, "id and rating"]],
+      warnings.map((w) => [w.dataName, w.field, w.index, w.problem]),
+      [[
+        "securityPosture",
+        "controls",
+        1,
+        "is not an object with a non-empty id and rating",
+      ]],
     );
   }
 });
@@ -554,8 +559,11 @@ Deno.test("omits only a list section with a non-object entry, and warns naming i
   ]);
   assertEquals(result.json.capturedAt, "2026-07-11T00:00:00.000Z");
   assertEquals(
-    warnings.map((w) => [w.dataName, w.field, w.index]),
-    [["roles", "roles", 1], ["all", "organizations", 1]],
+    warnings.map((w) => [w.dataName, w.field, w.index, w.problem]),
+    [
+      ["roles", "roles", 1, "is not an object"],
+      ["all", "organizations", 1, "is not an object"],
+    ],
   );
 });
 
