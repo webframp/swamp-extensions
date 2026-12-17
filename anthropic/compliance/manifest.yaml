@@ -1,12 +1,14 @@
 manifestVersion: 1
 name: "@webframp/anthropic/compliance"
 license: Apache-2.0
-version: "2026.11.03.1"
+version: "2026.12.17.1"
 description: |
   Observe a Claude Enterprise account via the Compliance API. Covers the
   6-year activity audit feed, organization directory (users, roles, groups
-  with SCIM source attribution), and effective runtime settings (retention,
-  redaction, IP allowlist, SSO mode, code execution egress).
+  with SCIM source attribution), effective runtime settings (retention,
+  redaction, IP allowlist, SSO mode, code execution egress), and the Security
+  Center posture (each control's current value against Anthropic's
+  recommended value).
 
   ## Authentication
 
@@ -32,6 +34,9 @@ description: |
   # Effective settings
   swamp model method run claude-compliance sync_effective_settings
 
+  # Security Center posture (current vs recommended per control)
+  swamp model method run claude-compliance sync_security_posture
+
   # Audit feed
   swamp model method run claude-compliance collect_activities
   swamp model method run claude-compliance collect_activities \
@@ -50,6 +55,8 @@ description: |
   - get_group_members — members with SCIM source attribution
   - sync_directory — fan-out: users + roles + groups in one call
   - sync_effective_settings — observe runtime config
+  - sync_security_posture — Security Center controls: current value,
+    Anthropic's recommended value (desired_state), rating, attestation
   - collect_activities — audit feed (6-year retention); filter by type,
     actor, time window; page back with max_pages / after_id
 
@@ -80,4 +87,5 @@ labels:
   - compliance
   - directory
   - enterprise
+  - security
   - settings
