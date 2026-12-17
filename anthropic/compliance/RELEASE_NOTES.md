@@ -1,3 +1,25 @@
+## 2026.12.17.2
+
+**Changed:** The config-snapshot report now includes the latest
+`securityPosture` as a `securityPosture` key: `commentsStatus` and every control
+sorted by `id`, with its section, setting, `status`, `rating`, current and
+recommended values, and attestation state and time. It leaves out who attested
+(`attested_by`), for the same reason the snapshot leaves out the user roster,
+and `evaluatedAt`, which changes on every request. A posture whose `controls`
+array is empty, is not an array, or has an entry without an `id` or `rating` is
+left out, not exported as all-clear. The markdown summary counts controls by
+rating and lists each control that is not `passed` or `descriptive`.
+
+**Fixed:** In the settings, roles, groups, and organizations lists, a `null` or
+other non-object entry, or a missing `name`, could make the whole report throw,
+depending on where it sat in the list, so the export lost every section. Any
+non-object entry now leaves out only its section and logs a warning naming it,
+including the cases that used to be exported (such as a lone `null`). A missing
+`name` now sorts as `""`, the value the model stores when the API omits one.
+
+**Upgrade note:** Existing resources are unchanged. A snapshot export taken
+after `sync_security_posture` has run gains the `securityPosture` key.
+
 ## 2026.12.17.1
 
 **Added:** `sync_security_posture` method and `securityPosture` resource. The

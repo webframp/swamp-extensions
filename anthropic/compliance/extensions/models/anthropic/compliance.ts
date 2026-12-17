@@ -576,7 +576,7 @@ type ModelContext = {
 /** Claude Enterprise Compliance API — activity feed, directory, effective settings, and security posture observation. */
 export const model = {
   type: "@webframp/anthropic/compliance",
-  version: "2026.12.17.1",
+  version: "2026.12.17.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -675,6 +675,12 @@ export const model = {
       toVersion: "2026.12.17.1",
       description:
         "Added securityPosture resource and sync_security_posture method; requests retry 429/503/504; existing schemas unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.17.2",
+      description:
+        "Config snapshot report includes security posture; no schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
