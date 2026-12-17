@@ -630,6 +630,9 @@ Deno.test("exports attestations that are null, partial, or not objects safely", 
         postureControl("d_array", "passed", { attestation: [] }),
         postureControl("e_missing", "passed", {
           attestation: undefined,
+          display_name: undefined,
+          section: undefined,
+          status: undefined,
           setting_name: undefined,
           current_value: undefined,
           desired_state: undefined,
@@ -650,6 +653,22 @@ Deno.test("exports attestations that are null, partial, or not objects safely", 
     null,
     null,
   ]);
+  // Every field stays present as null, so a missing value never makes a
+  // key disappear from the git-tracked export.
+  assertEquals(Object.keys(controls[4]).sort(), [
+    "attestation",
+    "current_value",
+    "desired_state",
+    "display_name",
+    "id",
+    "rating",
+    "section",
+    "setting_name",
+    "status",
+  ]);
+  assertEquals(controls[4].display_name, null);
+  assertEquals(controls[4].section, null);
+  assertEquals(controls[4].status, null);
   assertEquals(controls[4].setting_name, null);
   assertEquals(controls[4].current_value, null);
   assertEquals(controls[4].desired_state, null);

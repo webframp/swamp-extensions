@@ -54,10 +54,10 @@ interface GroupEntry {
 
 interface PostureControlEntry {
   id: string;
-  display_name: string;
-  section: string;
+  display_name: string | null;
+  section: string | null;
   setting_name: string | null;
-  status: string;
+  status: string | null;
   rating: string;
   current_value: string | null;
   desired_state: string | null;
@@ -165,10 +165,10 @@ function byId(a: { id: string }, b: { id: string }): number {
 function snapshotControl(c: PostureControlEntry): PostureControlEntry {
   return {
     id: c.id,
-    display_name: c.display_name,
-    section: c.section,
+    display_name: c.display_name ?? null,
+    section: c.section ?? null,
     setting_name: c.setting_name ?? null,
-    status: c.status,
+    status: c.status ?? null,
     rating: c.rating,
     current_value: c.current_value ?? null,
     desired_state: c.desired_state ?? null,
