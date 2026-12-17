@@ -18,6 +18,12 @@ Captures versioned snapshots of:
   the Security posture page is off for the organization; a 404 does not mean
   there are no failed controls.
 
+The `config-snapshot` report runs after every method and gathers the latest
+settings, roles, groups, organizations, security posture, and directory user
+count into one JSON artifact for a git-tracked config repo. It keeps the user
+count but not the roster, and posture attestations without who attested
+(`attested_by`).
+
 ## Authentication
 
 Requires a **Compliance Access Key** created by the primary owner in claude.ai →
