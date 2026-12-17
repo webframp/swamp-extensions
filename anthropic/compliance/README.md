@@ -12,11 +12,16 @@ Captures versioned snapshots of:
   `scim`)
 - **Effective settings** — runtime configuration: data retention, content
   redaction, IP allowlist, SSO provisioning mode, code execution egress
+- **Security posture** — every Security Center control with its current value,
+  Anthropic's recommended value (`desired_state`), rating (`passed`, `failed`,
+  `not_attested`, `descriptive`), and attestation. The endpoint returns 404 when
+  the Security posture page is off for the organization; a 404 does not mean
+  there are no failed controls.
 
 ## Authentication
 
-Requires a **Compliance Access Key** created by the primary owner in
-claude.ai → Org settings → API access.
+Requires a **Compliance Access Key** created by the primary owner in claude.ai →
+Org settings → API access.
 
 ## Quick start
 
@@ -35,6 +40,7 @@ swamp model create @webframp/anthropic/compliance claude-compliance \
 swamp model method run claude-compliance sync_organizations
 swamp model method run claude-compliance sync_directory
 swamp model method run claude-compliance sync_effective_settings
+swamp model method run claude-compliance sync_security_posture
 swamp model method run claude-compliance collect_activities
 ```
 
@@ -48,16 +54,23 @@ swamp data query claude-compliance \
 # Effective settings snapshot
 swamp data query claude-compliance \
   'data.latest("claude-compliance","effectiveSettings").attributes.settings'
+
+# Security Center controls that are not passing
+swamp data query claude-compliance \
+  'data.latest("claude-compliance","securityPosture").attributes.controls.filter(c, c.rating != "passed" && c.rating != "descriptive")'
 ```
 
 ## Troubleshooting
 
-### 600 req/min shared rate limit with no backoff
+### 600 req/min shared rate limit
 
 The Anthropic Compliance API has a 600 requests/minute budget shared across all
-consumers. This extension has no rate-limit detection or retry logic. A 429
-response throws like any other non-2xx error. Space out invocations of
-`sync_directory` (which makes 3+ API calls internally) to stay within budget.
+consumers. A 429, 503, or 504 response is retried up to 3 times, waiting for the
+server's `retry-after` in seconds or as an HTTP-date (capped at 60 seconds), or
+backing off 1, 2, then 4 seconds when the header is absent or malformed. If
+every retry fails, the method throws with the status and
+`transient; gave up after 3 retries`. Space out invocations of `sync_directory`
+(which makes 3+ API calls internally) to stay within budget.
 
 ### Directory reads cap at 20,000 items
 
@@ -79,15 +92,15 @@ carries `next_cursor`: pass it as `after_id` to resume. A cursor is only valid
 for the same filters, so the output records them under `filters`. If the API
 returns a cursor that does not advance, the method stops instead of looping and
 reports `has_more: true` with `stalled: true`, so a truncated feed is never
-shown as complete. Timestamps need `Z` or an offset when they include a time;
-a date-only value means 00:00Z that day.
+shown as complete. Timestamps need `Z` or an offset when they include a time; a
+date-only value means 00:00Z that day.
 
 `actor_ids` takes directory user IDs (from `sync_users`); a user whose account
 was deleted and recreated has a different ID, so look up each ID separately.
 `since` and `until` bound the window. `limit` and `max_pages` must be positive
 integers. The `recent` resource is overwritten on every run, and a 50-page run
-at 5,000 entries per page can hold up to 250,000 records, so prefer filters
-over very deep unfiltered walks.
+at 5,000 entries per page can hold up to 250,000 records, so prefer filters over
+very deep unfiltered walks.
 
 ### Group name resolution is best-effort
 
@@ -101,7 +114,8 @@ When `orgId` is omitted from global args, the extension queries
 `/v1/compliance/organizations` and uses the first result's `uuid` (or `id`).
 Multi-org accounts must set `orgId` explicitly.
 
-### No retry on any API failure
+### Which failures retry
 
-All non-2xx HTTP responses throw immediately. Transient network errors, 5xx from
-Anthropic, or brief outages will crash the method invocation without retry.
+Only 429, 503, and 504 responses retry (see the rate-limit section above). Every
+other non-2xx response, and any network error where `fetch` itself fails, throws
+at once without retry.

@@ -2,8 +2,9 @@
  * Claude Enterprise Compliance API model for swamp.
  *
  * Observes the compliance surface: activity feed (6-year audit trail),
- * organization directory (users, roles, groups with SCIM source), and
- * effective settings. Requires a Compliance Access Key
+ * organization directory (users, roles, groups with SCIM source),
+ * effective settings, and the Security Center posture (each control's
+ * current value against Anthropic's recommended value). Requires a Compliance Access Key
  * created by the primary owner in claude.ai org settings.
  *
  * @module
@@ -249,18 +250,109 @@ const EffectiveSettingsSchema = z.object({
   ),
 });
 
+// --- Security Posture ---
+
+// Enum-like fields stay plain strings: the API documents that new `status`,
+// `rating`, `section`, and attestation `state` values can be added.
+const PostureAttestationSchema = z.object({
+  state: z.string().nullable().describe(
+    "in_force, review_due, setting_changed, check_passing, or null (in force, manual controls); read unknown values as not in effect",
+  ),
+  attested_at: z.string().nullable().describe(
+    "RFC 3339 UTC time the attestation was made",
+  ),
+  attested_by: z.object({
+    type: z.string().nullable(),
+    user_id: z.string(),
+  }).nullable().describe(
+    "Who attested; null when the key lacks the user-data scope or the account is deleted",
+  ),
+});
+
+const PostureControlSchema = z.object({
+  id: z.string().describe("Stable control ID, the same across organizations"),
+  display_name: z.string().describe("English display name; wording can change"),
+  section: z.string().describe(
+    "Security Center section, e.g. identity_access, data_privacy, capabilities",
+  ),
+  setting_name: z.string().nullable().describe(
+    "Effective setting the control reads; null for manual controls",
+  ),
+  status: z.string().describe(
+    "Reason for the result, e.g. passed, failed, review, failed_check_accepted_risk, not_attested",
+  ),
+  rating: z.string().describe(
+    "Result: passed, failed, not_attested, or descriptive; read unknown values as not passed",
+  ),
+  current_value: z.string().nullable().describe(
+    "English display text of the current value; null on manual controls or when unread",
+  ),
+  desired_state: z.string().nullable().describe(
+    "Anthropic's recommended value as English display text; null when there is none",
+  ),
+  attestation: PostureAttestationSchema.nullable().describe(
+    "Attestation shown for the control; null does not prove nobody attested",
+  ),
+});
+
+const SecurityPostureSchema = z.object({
+  orgId: z.string().describe("Organization UUID the posture was evaluated for"),
+  evaluatedAt: z.string().nullable().describe(
+    "Time the API evaluated every control",
+  ),
+  commentsStatus: z.string().nullable().describe(
+    "Whether attestation comments could be read (the endpoint never returns comment text)",
+  ),
+  controls: z.array(PostureControlSchema).describe(
+    "Every Security Center control with current and recommended values",
+  ),
+  count: z.number().describe("Number of controls returned"),
+  fetchedAt: z.string().describe("ISO 8601 timestamp when posture was fetched"),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 // =============================================================================
 // API Client
 // =============================================================================
 
 const BASE = "https://api.anthropic.com";
 const API_VERSION = "2023-06-01";
+// The security posture endpoint requires this newer version header.
+const POSTURE_API_VERSION = "2026-10-21";
+// Transient statuses the API documents as retryable after `retry-after`.
+const RETRYABLE_STATUSES = new Set([429, 503, 504]);
+const MAX_RETRIES = 3;
+const MAX_RETRY_DELAY_MS = 60_000;
+
+/** Delay before a retry: the server's `retry-after` seconds, else backoff. */
+function retryDelayMs(resp: Response, attempt: number): number {
+  const header = resp.headers.get("retry-after");
+  const value = header?.trim() ?? "";
+  if (/^\d+(\.\d+)?$/.test(value)) {
+    return Math.min(Number(value) * 1000, MAX_RETRY_DELAY_MS);
+  }
+  // Only a non-numeric value can be an HTTP-date; a malformed number such as
+  // "-1" falls through to backoff instead of parsing as a past date.
+  if (value !== "" && !/^[-+.\d]/.test(value)) {
+    const at = Date.parse(value);
+    if (!Number.isNaN(at)) {
+      return Math.min(Math.max(at - Date.now(), 0), MAX_RETRY_DELAY_MS);
+    }
+  }
+  return Math.min(1000 * 2 ** attempt, MAX_RETRY_DELAY_MS);
+}
 
 /** Make an authenticated request to the Compliance API. */
 async function complianceRequest(
   key: string,
   path: string,
   params?: Record<string, string | string[]>,
+  apiVersion: string = API_VERSION,
 ): Promise<any> {
   const url = new URL(`${BASE}${path}`);
   if (params) {
@@ -276,19 +368,71 @@ async function complianceRequest(
       }
     }
   }
-  const resp = await fetch(url.toString(), {
-    method: "GET",
-    headers: {
-      "x-api-key": key,
-      "anthropic-version": API_VERSION,
-      "Content-Type": "application/json",
-    },
-  });
-  if (!resp.ok) {
+  for (let attempt = 0;; attempt++) {
+    const resp = await fetch(url.toString(), {
+      method: "GET",
+      headers: {
+        "x-api-key": key,
+        "anthropic-version": apiVersion,
+        "Content-Type": "application/json",
+      },
+    });
+    if (resp.ok) return resp.json();
     const body = await resp.text();
+    if (RETRYABLE_STATUSES.has(resp.status)) {
+      if (attempt < MAX_RETRIES) {
+        await new Promise((r) => setTimeout(r, retryDelayMs(resp, attempt)));
+        continue;
+      }
+      throw new Error(
+        `Compliance API ${path}: ${resp.status} ${body} (transient; gave up after ${MAX_RETRIES} retries)`,
+      );
+    }
     throw new Error(`Compliance API ${path}: ${resp.status} ${body}`);
   }
-  return resp.json();
+}
+
+/** A nullable display string: null stays null, scalars become strings. */
+function strOrNull(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+/**
+ * Map one raw posture control to the stored shape. The API documents every
+ * field as always present, so a control without an `id` or `rating` means the
+ * contract changed: throw rather than store a blank that reads as a result.
+ */
+function mapPostureControl(c: any, index: number) {
+  if (
+    !c || typeof c !== "object" || typeof c.id !== "string" || c.id === "" ||
+    typeof c.rating !== "string" || c.rating === ""
+  ) {
+    throw new Error(
+      `Security posture control at index ${index} has no id or rating; the response shape changed`,
+    );
+  }
+  const a = c.attestation;
+  const by = a?.attested_by;
+  return {
+    id: c.id,
+    display_name: String(c.display_name ?? ""),
+    section: String(c.section ?? ""),
+    setting_name: strOrNull(c.setting_name),
+    status: String(c.status ?? ""),
+    rating: c.rating,
+    current_value: strOrNull(c.current_value),
+    desired_state: strOrNull(c.desired_state),
+    attestation: a && typeof a === "object"
+      ? {
+        state: strOrNull(a.state),
+        attested_at: strOrNull(a.attested_at),
+        attested_by: by && typeof by === "object" && by.user_id
+          ? { type: strOrNull(by.type), user_id: String(by.user_id) }
+          : null,
+      }
+      : null,
+  };
 }
 
 /** Resolve the org ID — use provided or discover from /organizations. */
@@ -429,10 +573,10 @@ type ModelContext = {
 // Model Definition
 // =============================================================================
 
-/** Claude Enterprise Compliance API — activity feed, directory, and effective settings observation. */
+/** Claude Enterprise Compliance API — activity feed, directory, effective settings, and security posture observation. */
 export const model = {
   type: "@webframp/anthropic/compliance",
-  version: "2026.11.03.1",
+  version: "2026.12.17.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -527,6 +671,12 @@ export const model = {
       description: "No schema changes — dependency/license maintenance bump",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.17.1",
+      description:
+        "Added securityPosture resource and sync_security_posture method; requests retry 429/503/504; existing schemas unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   reports: ["@webframp/compliance-config-snapshot"],
 
@@ -571,6 +721,13 @@ export const model = {
       description:
         "Effective runtime settings (retention, redaction, IP allowlist, SSO mode)",
       schema: EffectiveSettingsSchema,
+      lifetime: "1h" as const,
+      garbageCollection: 5,
+    },
+    securityPosture: {
+      description:
+        "Security Center posture: each control's current value, Anthropic's recommended value, rating, and attestation",
+      schema: SecurityPostureSchema,
       lifetime: "1h" as const,
       garbageCollection: 5,
     },
@@ -1008,6 +1165,74 @@ export const model = {
         ctx.logger.info(
           "Synced {count} effective settings for org {orgId}",
           { count: result.count, orgId },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+
+    sync_security_posture: {
+      description:
+        "Observe the Security Center posture: every control's current value against Anthropic's recommended value (desired_state), its rating, and any attestation.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: ModelContext) => {
+        const startMs = Date.now();
+        const key = ctx.globalArgs.complianceKey;
+        const orgId = await resolveOrgId(key, ctx.globalArgs);
+        const path = `/v1/compliance/organizations/${orgId}/security_posture`;
+        let data: any;
+        try {
+          // No query parameters: the endpoint returns 400 for any of them.
+          data = await complianceRequest(
+            key,
+            path,
+            undefined,
+            POSTURE_API_VERSION,
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes(": 404 ")) {
+            throw new Error(
+              `${msg} — the Security posture page may be off for this organization, the org may not be on Claude Enterprise, or orgId is not a linked organization's uuid. A 404 does not mean there are no failed controls.`,
+            );
+          }
+          throw err;
+        }
+        // The API documents `controls` as never empty, so an empty or missing
+        // array is a broken response; storing it would read as all-clear.
+        if (
+          !data || !Array.isArray(data.controls) || data.controls.length === 0
+        ) {
+          throw new Error(
+            `Compliance API ${path}: response has no controls; refusing to write an empty posture`,
+          );
+        }
+        if (
+          typeof data.organization_id === "string" &&
+          data.organization_id.toLowerCase() !== orgId.toLowerCase()
+        ) {
+          throw new Error(
+            `Compliance API ${path}: response is for organization ${data.organization_id}, not ${orgId}`,
+          );
+        }
+        const controls = data.controls.map(mapPostureControl);
+        const result = {
+          orgId,
+          evaluatedAt: strOrNull(data.evaluated_at),
+          commentsStatus: strOrNull(data.comments_status),
+          controls,
+          count: controls.length,
+          fetchedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          collectedBy: EXTENSION_NAME,
+        };
+        const handle = await ctx.writeResource(
+          "securityPosture",
+          "securityPosture",
+          result,
+        );
+        ctx.logger.info(
+          "Synced {count} security posture controls for org {orgId}",
+          { count: result.count, orgId: result.orgId },
         );
         return { dataHandles: [handle] };
       },

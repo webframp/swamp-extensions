@@ -38,6 +38,7 @@ Deno.test("compliance model: has required resources", () => {
   assertExists(model.resources.groups);
   assertExists(model.resources.groupMembers);
   assertExists(model.resources.effectiveSettings);
+  assertExists(model.resources.securityPosture);
 });
 
 Deno.test("compliance model: has required methods", () => {
@@ -49,6 +50,7 @@ Deno.test("compliance model: has required methods", () => {
   assertExists(model.methods.sync_groups);
   assertExists(model.methods.get_group_members);
   assertExists(model.methods.sync_effective_settings);
+  assertExists(model.methods.sync_security_posture);
   assertExists(model.methods.sync_directory);
 });
 
@@ -1602,7 +1604,10 @@ Deno.test({
       if (url.pathname.endsWith("/users")) {
         return Response.json({ data: MOCK_USERS, has_more: false });
       }
-      return new Response("rate limited", { status: 429 });
+      return new Response("rate limited", {
+        status: 429,
+        headers: { "retry-after": "0" },
+      });
     }, async (run, written) => {
       await assertRejects(() => run("sync_directory", {}), Error, "429");
       assertEquals(written().length, 0);
@@ -1717,6 +1722,497 @@ Deno.test({
         messages.some((m) => m.includes("truncated group list")),
         true,
       );
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Security Posture Tests
+// ---------------------------------------------------------------------------
+
+const MOCK_POSTURE = {
+  type: "security_posture",
+  organization_id: "a1b2c3d4-5678-9abc-def0-123456789abc",
+  evaluated_at: "2026-12-17T09:00:02.417305Z",
+  comments_status: "not_enabled",
+  controls: [
+    {
+      id: "sso_enabled",
+      display_name: "Single sign-on (SSO)",
+      section: "identity_access",
+      setting_name: "sso_enabled",
+      status: "passed",
+      rating: "passed",
+      current_value: "On",
+      desired_state: "On",
+      attestation: null,
+    },
+    {
+      id: "directory_sync_enabled",
+      display_name: "Directory sync (SCIM)",
+      section: "identity_access",
+      setting_name: "directory_sync_enabled",
+      status: "failed_check_accepted_risk",
+      rating: "passed",
+      current_value: "Off",
+      desired_state: "On",
+      attestation: {
+        state: "in_force",
+        attested_at: "2026-10-20T15:04:00.220114Z",
+        comment: null,
+        attested_by: { type: "user_actor", user_id: "user_01Wx" },
+      },
+    },
+    {
+      id: "oauth_conditional_access",
+      display_name: "OAuth conditional access on connected SaaS",
+      section: "connectors_integrations",
+      setting_name: null,
+      status: "some_future_status",
+      rating: "not_attested",
+      current_value: null,
+      desired_state: "Completed",
+      attestation: {
+        state: "review_due",
+        attested_at: "2026-11-02T09:30:00.008771Z",
+        comment: null,
+        attested_by: null,
+      },
+    },
+  ],
+};
+
+interface PostureRequest {
+  path: string;
+  search: string;
+  version: string | null;
+}
+
+function startPostureServer(
+  respond: (req: Request) => Response,
+): { url: string; server: Deno.HttpServer; requests: PostureRequest[] } {
+  const requests: PostureRequest[] = [];
+  const server = Deno.serve({ port: 0, onListen() {} }, (req) => {
+    const u = new URL(req.url);
+    requests.push({
+      path: u.pathname,
+      search: u.search,
+      version: req.headers.get("anthropic-version"),
+    });
+    if (u.pathname === "/v1/compliance/organizations") {
+      return Response.json({ data: [MOCK_ORG], has_more: false });
+    }
+    return respond(req);
+  });
+  const addr = server.addr as Deno.NetAddr;
+  return { url: `http://localhost:${addr.port}`, server, requests };
+}
+
+function postureContext(orgId?: string) {
+  return createModelTestContext({
+    globalArgs: orgId
+      ? { complianceKey: "sk-ant-api01-test", orgId }
+      : { complianceKey: "sk-ant-api01-test" },
+    definition: {
+      id: "test-id",
+      name: "test-compliance",
+      version: 1,
+      tags: {},
+    },
+  });
+}
+
+type PostureCtx = Parameters<
+  typeof model.methods.sync_security_posture.execute
+>[1];
+
+Deno.test({
+  name:
+    "compliance: sync_security_posture writes controls with recommended values",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server, requests } = startPostureServer(() =>
+      Response.json(MOCK_POSTURE)
+    );
+    const uninstall = installFetchMock(url);
+    try {
+      const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+      const result = await model.methods.sync_security_posture.execute(
+        {},
+        context as unknown as PostureCtx,
+      );
+      assertEquals(result.dataHandles.length, 1);
+      const resources = getWrittenResources();
+      assertEquals(resources[0].specName, "securityPosture");
+      assertEquals(resources[0].name, "securityPosture");
+      const data = resources[0].data as {
+        orgId: string;
+        evaluatedAt: string;
+        commentsStatus: string;
+        count: number;
+        controls: {
+          id: string;
+          section: string;
+          setting_name: string | null;
+          status: string;
+          rating: string;
+          current_value: string | null;
+          desired_state: string | null;
+          attestation: {
+            state: string | null;
+            attested_at: string | null;
+            attested_by: { type: string; user_id: string } | null;
+          } | null;
+        }[];
+      };
+      assertEquals(data.orgId, MOCK_ORG.uuid);
+      assertEquals(data.evaluatedAt, "2026-12-17T09:00:02.417305Z");
+      assertEquals(data.commentsStatus, "not_enabled");
+      assertEquals(data.count, 3);
+      assertEquals(data.controls[0].desired_state, "On");
+      assertEquals(data.controls[1].attestation?.state, "in_force");
+      assertEquals(
+        data.controls[1].attestation?.attested_by?.user_id,
+        "user_01Wx",
+      );
+      // Unknown enum values pass through untouched (the API may add more).
+      assertEquals(data.controls[2].status, "some_future_status");
+      assertEquals(data.controls[2].setting_name, null);
+      assertEquals(data.controls[2].attestation?.attested_by, null);
+      // The written data must satisfy the declared resource schema (the test
+      // context does not validate writes).
+      model.resources.securityPosture.schema.parse(resources[0].data);
+
+      const postureReq = requests.find((r) =>
+        r.path.endsWith("/security_posture")
+      );
+      assertExists(postureReq);
+      assertEquals(
+        postureReq.path,
+        `/v1/compliance/organizations/${MOCK_ORG.uuid}/security_posture`,
+      );
+      // The endpoint rejects any query parameter and needs the newer version.
+      assertEquals(postureReq.search, "");
+      assertEquals(postureReq.version, "2026-10-21");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "compliance: sync_security_posture resolves org uuid when orgId unset",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server, requests } = startPostureServer(() =>
+      Response.json(MOCK_POSTURE)
+    );
+    const uninstall = installFetchMock(url);
+    try {
+      const { context } = postureContext();
+      await model.methods.sync_security_posture.execute(
+        {},
+        context as unknown as PostureCtx,
+      );
+      const postureReq = requests.find((r) =>
+        r.path.endsWith("/security_posture")
+      );
+      assertEquals(
+        postureReq?.path,
+        `/v1/compliance/organizations/${MOCK_ORG.uuid}/security_posture`,
+      );
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "compliance: sync_security_posture rejects a response with no controls",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startPostureServer(() =>
+      Response.json({ type: "security_posture", evaluated_at: null })
+    );
+    const uninstall = installFetchMock(url);
+    try {
+      const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+      await assertRejects(
+        () =>
+          model.methods.sync_security_posture.execute(
+            {},
+            context as unknown as PostureCtx,
+          ),
+        Error,
+        "controls",
+      );
+      assertEquals(getWrittenResources().length, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "compliance: sync_security_posture explains a 404",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startPostureServer(() =>
+      Response.json(
+        { type: "error", error: { type: "not_found_error", message: "nf" } },
+        { status: 404 },
+      )
+    );
+    const uninstall = installFetchMock(url);
+    try {
+      const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+      await assertRejects(
+        () =>
+          model.methods.sync_security_posture.execute(
+            {},
+            context as unknown as PostureCtx,
+          ),
+        Error,
+        "Security posture page",
+      );
+      assertEquals(getWrittenResources().length, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+function postureErrorTest(
+  name: string,
+  respond: () => Response,
+  expected: string,
+) {
+  Deno.test({
+    name,
+    sanitizeResources: false,
+    fn: async () => {
+      const { url, server } = startPostureServer(respond);
+      const uninstall = installFetchMock(url);
+      try {
+        const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+        await assertRejects(
+          () =>
+            model.methods.sync_security_posture.execute(
+              {},
+              context as unknown as PostureCtx,
+            ),
+          Error,
+          expected,
+        );
+        assertEquals(getWrittenResources().length, 0);
+      } finally {
+        uninstall();
+        await server.shutdown();
+      }
+    },
+  });
+}
+
+postureErrorTest(
+  "compliance: sync_security_posture rejects an empty controls array",
+  () => Response.json({ ...MOCK_POSTURE, controls: [] }),
+  "no controls",
+);
+
+postureErrorTest(
+  "compliance: sync_security_posture rejects a control without a rating",
+  () =>
+    Response.json({
+      ...MOCK_POSTURE,
+      controls: [{ ...MOCK_POSTURE.controls[0], rating: undefined }],
+    }),
+  "no id or rating",
+);
+
+postureErrorTest(
+  "compliance: sync_security_posture rejects a response for another org",
+  () =>
+    Response.json({
+      ...MOCK_POSTURE,
+      organization_id: "ffffffff-0000-0000-0000-000000000000",
+    }),
+  "not a1b2c3d4",
+);
+
+postureErrorTest(
+  "compliance: sync_security_posture passes non-404 errors through",
+  () => new Response("bad version", { status: 400 }),
+  "400 bad version",
+);
+
+Deno.test({
+  name: "compliance: sync_security_posture stringifies non-string values",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startPostureServer(() =>
+      Response.json({
+        ...MOCK_POSTURE,
+        controls: [{ ...MOCK_POSTURE.controls[0], current_value: 10 }],
+      })
+    );
+    const uninstall = installFetchMock(url);
+    try {
+      const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+      await model.methods.sync_security_posture.execute(
+        {},
+        context as unknown as PostureCtx,
+      );
+      const data = getWrittenResources()[0].data as {
+        controls: { current_value: string | null }[];
+      };
+      assertEquals(data.controls[0].current_value, "10");
+      model.resources.securityPosture.schema.parse(
+        getWrittenResources()[0].data,
+      );
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "compliance: requests retry a 429 then succeed",
+  sanitizeResources: false,
+  fn: async () => {
+    let postureCalls = 0;
+    const { url, server } = startPostureServer(() => {
+      postureCalls++;
+      return postureCalls === 1
+        ? new Response("slow down", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        })
+        : Response.json(MOCK_POSTURE);
+    });
+    const uninstall = installFetchMock(url);
+    try {
+      const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+      await model.methods.sync_security_posture.execute(
+        {},
+        context as unknown as PostureCtx,
+      );
+      assertEquals(postureCalls, 2);
+      assertEquals(getWrittenResources().length, 1);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+/** Count posture requests while the server answers with `respond(n)`. */
+async function runPostureRetry(
+  respond: (n: number) => Response,
+): Promise<{ calls: number; error: unknown; written: number }> {
+  let calls = 0;
+  const { url, server } = startPostureServer(() => respond(++calls));
+  const uninstall = installFetchMock(url);
+  try {
+    const { context, getWrittenResources } = postureContext(MOCK_ORG.uuid);
+    let error: unknown = null;
+    try {
+      await model.methods.sync_security_posture.execute(
+        {},
+        context as unknown as PostureCtx,
+      );
+    } catch (e) {
+      error = e;
+    }
+    return { calls, error, written: getWrittenResources().length };
+  } finally {
+    uninstall();
+    await server.shutdown();
+  }
+}
+
+Deno.test({
+  name: "compliance: requests give up after 3 retries (4 attempts) on 503",
+  sanitizeResources: false,
+  fn: async () => {
+    const r = await runPostureRetry(() =>
+      new Response("overloaded", {
+        status: 503,
+        headers: { "retry-after": "0" },
+      })
+    );
+    assertEquals(r.calls, 4);
+    assertEquals(r.written, 0);
+    assertEquals(
+      String(r.error).includes("503 overloaded (transient; gave up after 3"),
+      true,
+    );
+  },
+});
+
+Deno.test({
+  name: "compliance: requests retry a 504 with an HTTP-date retry-after",
+  sanitizeResources: false,
+  fn: async () => {
+    const past = new Date(Date.now() - 60_000).toUTCString();
+    const r = await runPostureRetry((n) =>
+      n === 1
+        ? new Response("timeout", {
+          status: 504,
+          headers: { "retry-after": past },
+        })
+        : Response.json(MOCK_POSTURE)
+    );
+    assertEquals(r.calls, 2);
+    assertEquals(r.error, null);
+    assertEquals(r.written, 1);
+  },
+});
+
+Deno.test({
+  name: "compliance: requests back off when retry-after is absent or malformed",
+  sanitizeResources: false,
+  fn: async () => {
+    const start = Date.now();
+    const r = await runPostureRetry((n) =>
+      n === 1
+        ? new Response("slow down", {
+          status: 429,
+          headers: { "retry-after": "-1" },
+        })
+        : Response.json(MOCK_POSTURE)
+    );
+    assertEquals(r.calls, 2);
+    assertEquals(r.error, null);
+    // A malformed header falls back to the 1s first backoff, not 0s.
+    assertEquals(Date.now() - start >= 900, true);
+  },
+});
+
+Deno.test({
+  name: "compliance: sync_security_posture matches org ids case-insensitively",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startPostureServer(() =>
+      Response.json(MOCK_POSTURE)
+    );
+    const uninstall = installFetchMock(url);
+    try {
+      const { context, getWrittenResources } = postureContext(
+        MOCK_ORG.uuid.toUpperCase(),
+      );
+      await model.methods.sync_security_posture.execute(
+        {},
+        context as unknown as PostureCtx,
+      );
+      assertEquals(getWrittenResources().length, 1);
     } finally {
       uninstall();
       await server.shutdown();
