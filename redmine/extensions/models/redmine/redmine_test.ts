@@ -1425,7 +1425,8 @@ Deno.test({
           typeof model.methods.search.execute
         >[1],
       );
-      assertEquals(offsets, ["300:100", "400:50"]);
+      // Full pages are always requested and trimmed to limit locally.
+      assertEquals(offsets, ["300:100", "400:100"]);
       const data = getWrittenResources()[0].data as {
         results: Array<{ id: number }>;
         truncated: boolean;
@@ -1684,6 +1685,84 @@ Deno.test({
       assertEquals(data.truncated, true);
       assertEquals(data.nextOffset, undefined);
       assertEquals(typeof data.error, "string");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search resumes past a page filled with repeats by new matches",
+  sanitizeResources: false,
+  fn: async () => {
+    // 100 new matches arrive after the first page, so the second page holds
+    // only results already collected. That is not a stall: resume past it.
+    let served = 0;
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      const limit = Number(u.searchParams.get("limit"));
+      const base = searchPage(300, 0, 300).results;
+      const fresh = Array.from({ length: 100 }, (_, i) => ({
+        ...base[0],
+        id: 1000 + i,
+        url: `new-${i}`,
+      }));
+      const all = served === 0 ? base : [...fresh, ...base];
+      served++;
+      return Response.json({
+        results: all.slice(offset, offset + limit),
+        total_count: all.length,
+      });
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 300 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.error, undefined);
+      assertEquals(data.nextOffset, 200);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search keeps paging when total_count is missing",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const page = searchPage(
+        250,
+        Number(u.searchParams.get("offset")),
+        Number(u.searchParams.get("limit")),
+      );
+      return Response.json({ results: page.results });
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 1000 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        totalCount: number;
+      };
+      assertEquals(data.results.length, 250);
+      assertEquals(data.totalCount, 250);
+      assertEquals(data.truncated, false);
     } finally {
       uninstall();
       await server.shutdown();

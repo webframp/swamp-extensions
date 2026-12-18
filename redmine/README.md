@@ -260,10 +260,17 @@ already collected; `search` drops the repeat, and `nextOffset` still counts it.
 A match removed while paging moves them back one place, so one is skipped. The
 API gives no way to detect that; rerun the search if it matters.
 
-If a page brings nothing new although Redmine still reports more matches (a
-server or proxy that ignores `offset`, or a count that disagrees with its
-pages), `search` stops with `truncated` true, an `error`, and no `nextOffset`,
-since resuming would return the same page.
+Every request asks for a full page of 100 and trims to `limit` locally. A page
+that adds nothing new ends the search. If it holds only repeats pushed there by
+new matches, `nextOffset` points past them and the search can be resumed. If it
+is empty, or starts with the same result as the page before while the total is
+unchanged (a server or proxy that ignores `offset`), and Redmine still reports
+more matches, `search` stops with `truncated` true, an `error`, and no
+`nextOffset`, since resuming would return the same page.
+
+Redmine always reports `total_count`. If a proxy drops it, `totalCount` is the
+number of matches seen, plus one while pages come back full, so paging goes on
+until a short page and `truncated` says whether more may remain.
 
 Redmine reads its search flags by presence, not value: `titles_only=0` turns
 title-only search on. `titlesOnly: false` and `openIssuesOnly: false` are

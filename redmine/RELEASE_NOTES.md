@@ -17,9 +17,10 @@ fetched, with `truncated: true`, `error` naming the failure and `nextOffset`
 saying where to resume. Before, any failure lost the whole run. A failure on the
 first page, or a client error (400–499 except 429) on any page, still fails the
 run. A match repeated across pages (a new match arriving mid-search pushes one
-onto the next page) is dropped, and a search whose pages run dry while Redmine
-still reports more stops with an `error` and no `nextOffset`. `limit` must now
-be an integer from 1 to 5000. Searches using `titlesOnly`, `allWords`,
+onto the next page) is dropped, and a search whose pages run dry, or a server
+that ignores `offset`, stops with an `error` and no `nextOffset` while Redmine
+still reports more matches. Requests always ask for a full page of 100. `limit`
+must now be an integer from 1 to 5000. Searches using `titlesOnly`, `allWords`,
 `openIssuesOnly`, `types` or an `offset` above 0 get their own data names;
 searches without them keep the names they had. `search`, `list_users`,
 `list_versions`, `create_version` and `list_issue_categories` now reject the

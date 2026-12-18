@@ -2224,6 +2224,9 @@ export const model = {
         let offset = startOffset;
         let pageError: string | undefined;
         let stalled = false;
+        let previousFirstKey: string | undefined;
+        let previousTotal: number | undefined;
+        const resultKey = (r: SearchResult) => `${r.type}:${r.id}:${r.url}`;
         const seen = new Set<string>();
         // Position just past the last match consumed, duplicates included:
         // where a resumed search continues.
@@ -2231,7 +2234,10 @@ export const model = {
         while (results.length < cap) {
           const params = new URLSearchParams(baseParams);
           params.set("offset", String(offset));
-          params.set("limit", String(Math.min(100, cap - results.length)));
+          // Always ask for a full page and trim locally: a small final page is
+          // easily filled with repeats by a few new matches, which would look
+          // like a server that ignores offset.
+          params.set("limit", "100");
           let data: { results: SearchResult[]; total_count: number };
           try {
             data = await redmineApi<{
@@ -2262,8 +2268,13 @@ export const model = {
             pageError = e instanceof Error ? e.message : String(e);
             break;
           }
-          totalCount = data.total_count ?? 0;
           const page = data.results ?? [];
+          // Redmine always sends total_count. If a proxy drops it, count what
+          // has been seen, plus one while pages come back full, so paging goes
+          // on and truncated says more may remain.
+          totalCount = typeof data.total_count === "number"
+            ? data.total_count
+            : offset + page.length + (page.length >= 100 ? 1 : 0);
           // Redmine lists newest first, so a match added between pages shifts
           // the rest forward one place and the next page repeats a result
           // already collected; that repeat is dropped. (A match removed
@@ -2274,18 +2285,30 @@ export const model = {
           for (const [i, r] of page.entries()) {
             if (results.length >= cap) break;
             nextPosition = offset + i + 1;
-            const key = `${r.type}:${r.id}:${r.url}`;
+            const key = resultKey(r);
             if (seen.has(key)) continue;
             seen.add(key);
             results.push(r);
           }
           offset += page.length;
-          // A page with nothing new (empty, or a server that ignores offset
-          // and repeats itself) ends the loop rather than spinning to the cap.
-          // If the server still reports matches past it, resuming would get
-          // the same page again, so say so and offer no resume point.
+          // A page with nothing new ends the loop rather than spinning to the
+          // cap. Repeats alone can come from new matches arriving between
+          // requests; nextPosition already points past them, so the search
+          // can resume. A stall is an empty page, or one that starts with the
+          // same result as the page before with an unchanged total (a server
+          // that ignores offset; exactly 100 new matches would also shift the
+          // first result into place, but they raise the total), while matches
+          // remain: resuming would get the same page again, so
+          // say so and offer no resume point.
+          const firstKey = page.length > 0 ? resultKey(page[0]) : undefined;
+          const repeatsPrevious = firstKey !== undefined &&
+            firstKey === previousFirstKey && totalCount === previousTotal;
+          previousFirstKey = firstKey;
+          previousTotal = totalCount;
           if (results.length === before) {
-            if (pageStart < totalCount) {
+            if (
+              (page.length === 0 || repeatsPrevious) && pageStart < totalCount
+            ) {
               stalled = true;
               pageError =
                 `Redmine returned no new results at offset ${pageStart} although it reports ${totalCount} matches`;
