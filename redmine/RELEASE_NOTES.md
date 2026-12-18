@@ -12,8 +12,8 @@ with 457 matches came back with 100 and no sign that the rest existed.
 fields.
 
 **Changed:** If a page after the first fails with a network error, a server
-error, a rate limit, an empty response body or results that are not a list,
-`search` now succeeds and keeps the pages it already fetched, with
+error, a rate limit, an empty response body or results that are not a list of
+objects, `search` now succeeds and keeps the pages it already fetched, with
 `truncated: true`, `error` naming the failure and `nextOffset` saying where to
 resume. Before, any failure lost the whole run. A failure on the first page, or
 a client error (400–499 except 429) on any page, still fails the run. A match
