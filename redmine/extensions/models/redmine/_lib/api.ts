@@ -237,6 +237,18 @@ async function readJson<T>(
 }
 
 /**
+ * An HTTP error response from the Redmine API. `status` lets callers tell a
+ * client error (bad request, no permission) from a server or gateway failure.
+ * The message is the same one a plain Error carried before.
+ */
+export class RedmineApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "RedmineApiError";
+  }
+}
+
+/**
  * Make a single Redmine API request.
  * Returns parsed JSON for 2xx, null for 204. Throws on error.
  */
@@ -287,7 +299,7 @@ export async function redmineApi<T = null>(
     } catch {
       // Response body may not be JSON
     }
-    throw new Error(errorMsg);
+    throw new RedmineApiError(errorMsg, response.status);
   }
 
   return await readJson<T>(response, method, path, host);
@@ -351,7 +363,7 @@ export async function redmineApiPaginated<T>(
       } catch {
         // Response body may not be JSON
       }
-      throw new Error(errorMsg);
+      throw new RedmineApiError(errorMsg, response.status);
     }
 
     const data = await readJson<Record<string, unknown>>(
@@ -462,7 +474,10 @@ export async function redmineDownload(
 
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(`Redmine API GET ${path} failed (${response.status})`);
+      throw new RedmineApiError(
+        `Redmine API GET ${path} failed (${response.status})`,
+        response.status,
+      );
     }
 
     const contentType = response.headers.get("Content-Type");

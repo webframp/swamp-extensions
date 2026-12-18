@@ -8,9 +8,11 @@ import {
   assertRejects,
 } from "jsr:@std/assert@1.0.19";
 import { createModelTestContext } from "@swamp-club/swamp-testing";
+import { RedmineApiError } from "./_lib/api.ts";
 import {
   isIsoDate,
   model,
+  projectSegment,
   searchDataName,
   servedHtmlInsteadOf,
   UPLOAD_TIMEOUT_MS,
@@ -1510,6 +1512,156 @@ Deno.test({
   },
 });
 
+function searchExec(args: Record<string, unknown>) {
+  const ctx = makeContext();
+  const run = model.methods.search.execute(
+    args as unknown as Parameters<typeof model.methods.search.execute>[0],
+    ctx.context as unknown as Parameters<
+      typeof model.methods.search.execute
+    >[1],
+  );
+  return { run, ctx };
+}
+
+Deno.test({
+  name:
+    "redmine model: search leaves false titlesOnly and openIssuesOnly unsent",
+  sanitizeResources: false,
+  fn: async () => {
+    let captured: URLSearchParams | undefined;
+    const { url, server } = startMockRedmine((req) => {
+      captured = new URL(req.url).searchParams;
+      return Response.json(searchPage(0, 0, 0));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run } = searchExec({
+        query: "cdk",
+        titlesOnly: false,
+        openIssuesOnly: false,
+        allWords: true,
+      });
+      await run;
+      assertEquals(captured?.has("titles_only"), false);
+      assertEquals(captured?.has("open_issues"), false);
+      assertEquals(captured?.get("all_words"), "1");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search fails on a client error after the first page",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      if (offset === 100) {
+        return Response.json({ errors: ["Forbidden"] }, { status: 403 });
+      }
+      return Response.json(
+        searchPage(300, offset, Number(u.searchParams.get("limit"))),
+      );
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 300 });
+      const err = await assertRejects(() => run, RedmineApiError);
+      assertEquals(err.status, 403);
+      assertEquals(ctx.getWrittenResources().length, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search drops a result repeated across pages and resumes past it",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      const limit = Number(u.searchParams.get("limit"));
+      // Item 100 vanished after page one was served: page two starts at 101
+      // shifted back one place, so it repeats item 100 at position 100.
+      const page = searchPage(300, offset, limit);
+      if (offset === 100) {
+        page.results = [
+          searchPage(300, 99, 1).results[0],
+          ...searchPage(300, 100, limit - 1).results,
+        ];
+      }
+      return Response.json(page);
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 150 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: Array<{ id: number }>;
+        truncated: boolean;
+        nextOffset?: number;
+      };
+      const ids = data.results.map((r) => r.id);
+      assertEquals(new Set(ids).size, ids.length);
+      assertEquals(data.results.length, 150);
+      assertEquals(data.truncated, true);
+      // 100 from page one, then position 100 (the repeat) and 50 new ones.
+      assertEquals(data.nextOffset, 151);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search stops when a server ignores offset",
+  sanitizeResources: false,
+  fn: async () => {
+    let requests = 0;
+    const { url, server } = startMockRedmine(() => {
+      requests++;
+      return Response.json(searchPage(1000, 0, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 1000 });
+      await run;
+      assertEquals(requests, 2);
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test("redmine model: projectSegment rejects dot segments", () => {
+  assertEquals(projectSegment("my project"), "my%20project");
+  assertEquals(projectSegment("a/b"), "a%2Fb");
+  for (const bad of [".", ".."]) {
+    let threw = false;
+    try {
+      projectSegment(bad);
+    } catch {
+      threw = true;
+    }
+    assertEquals(threw, true);
+  }
+});
+
 Deno.test({
   name: "redmine model: search sends filter parameters",
   sanitizeResources: false,
@@ -1535,7 +1687,8 @@ Deno.test({
         >[1],
       );
       assertEquals(captured?.get("titles_only"), "1");
-      assertEquals(captured?.get("all_words"), "0");
+      // Redmine reads any non-blank value as true; off is an empty value.
+      assertEquals(captured?.get("all_words"), "");
       assertEquals(captured?.get("open_issues"), "1");
       assertEquals(captured?.get("issues"), "1");
       assertEquals(captured?.get("wiki_pages"), "1");
@@ -1561,7 +1714,7 @@ Deno.test("redmine model: search rejects a limit above 5000 and an empty types l
   assertEquals(args.safeParse({ query: "x", limit: 5000 }).success, true);
 });
 
-Deno.test("redmine model: searchDataName separates filters but not limit or offset", async () => {
+Deno.test("redmine model: searchDataName separates filters and resume offsets, not limit", async () => {
   const plain = await searchDataName("cdk", undefined);
   assertEquals(plain, await searchDataName("cdk", undefined, {}));
   const titles = await searchDataName("cdk", undefined, { titlesOnly: true });
@@ -1575,10 +1728,14 @@ Deno.test("redmine model: searchDataName separates filters but not limit or offs
     await searchDataName(
       "cdk",
       undefined,
-      { limit: 500, offset: 100 } as unknown as Parameters<
-        typeof searchDataName
-      >[2],
+      { limit: 500 } as unknown as Parameters<typeof searchDataName>[2],
+      0,
     ),
+  );
+  // A resumed chunk does not replace the one before it.
+  assertEquals(
+    plain === await searchDataName("cdk", undefined, {}, 2100),
+    false,
   );
 });
 

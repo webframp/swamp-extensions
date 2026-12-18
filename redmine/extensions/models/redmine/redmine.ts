@@ -13,6 +13,7 @@ import { z } from "npm:zod@4.6.7";
 import {
   MAX_DOWNLOAD_BYTES,
   redmineApi,
+  RedmineApiError,
   redmineApiPaginated,
   redmineDownload,
   RedmineDownloadTooLargeError,
@@ -225,6 +226,18 @@ interface RawAttachment {
   created_on: string;
 }
 
+/**
+ * URL path segment for a project identifier. Rejects `.` and `..`, which URL
+ * parsing would treat as dot segments and resolve to a different endpoint
+ * (`/projects/../search.json` becomes `/search.json`).
+ */
+export function projectSegment(project: string): string {
+  if (project === "." || project === "..") {
+    throw new Error(`Invalid project identifier "${project}"`);
+  }
+  return encodeURIComponent(project);
+}
+
 /** Redmine search result types that can be selected with `types`. */
 export const SEARCH_TYPES = [
   "issues",
@@ -269,12 +282,16 @@ export async function searchDataName(
   query: string,
   project: string | undefined,
   filters?: SearchFilters,
+  offset?: number,
 ): Promise<string> {
-  // Unfiltered searches keep the hash input they had before filters existed,
-  // so their data names do not change.
+  // Unfiltered searches from offset 0 keep the hash input they had before
+  // filters and offset existed, so their data names do not change. A resumed
+  // search (offset > 0) gets its own name, so it does not replace the chunk
+  // before it as the latest version.
   const key: unknown[] = [query, project ?? null];
   const f = normalizeSearchFilters(filters);
   if (f) key.push(f);
+  if (offset !== undefined && offset > 0) key.push({ offset });
   const digest = await crypto.subtle.digest(
     "SHA-1",
     new TextEncoder().encode(JSON.stringify(key)),
@@ -1206,7 +1223,7 @@ export const model = {
         const rawMemberships = await redmineApiPaginated<RawMembership>(
           host,
           apiKey,
-          `/projects/${encodeURIComponent(project)}/memberships.json`,
+          `/projects/${projectSegment(project)}/memberships.json`,
           "memberships",
           undefined,
           undefined,
@@ -1876,7 +1893,7 @@ export const model = {
           host,
           apiKey,
           "GET",
-          `/projects/${encodeURIComponent(project)}/versions.json`,
+          `/projects/${projectSegment(project)}/versions.json`,
           undefined,
           username,
         );
@@ -2160,7 +2177,7 @@ export const model = {
           "Return only open issues",
         ),
         types: z.array(z.enum(SEARCH_TYPES)).min(1).optional().describe(
-          "Result types to search; omitted = every type Redmine searches by default",
+          "Result types to search; omitted = every type Redmine searches by default. With project set, Redmine drops projects from the list, and searches every type if nothing else is left",
         ),
       }),
       execute: async (
@@ -2175,21 +2192,21 @@ export const model = {
         const startMs = Date.now();
         const { host, apiKey, username } = context.globalArgs;
         const baseParams = new URLSearchParams({ q: args.query });
-        if (args.titlesOnly !== undefined) {
-          baseParams.set("titles_only", args.titlesOnly ? "1" : "0");
-        }
+        // Redmine treats any non-blank flag value as true ("0" included), so
+        // a false titles_only/open_issues is sent by leaving it out (their
+        // default is off), and a false all_words (default on) by an empty
+        // value, which is what Redmine's own search form sends.
+        if (args.titlesOnly === true) baseParams.set("titles_only", "1");
+        if (args.openIssuesOnly === true) baseParams.set("open_issues", "1");
         if (args.allWords !== undefined) {
-          baseParams.set("all_words", args.allWords ? "1" : "0");
-        }
-        if (args.openIssuesOnly !== undefined) {
-          baseParams.set("open_issues", args.openIssuesOnly ? "1" : "0");
+          baseParams.set("all_words", args.allWords ? "1" : "");
         }
         for (const t of args.types ?? []) {
           baseParams.set(t, "1");
         }
 
         const basePath = args.project
-          ? `/projects/${encodeURIComponent(args.project)}/search.json`
+          ? `/projects/${projectSegment(args.project)}/search.json`
           : "/search.json";
 
         type SearchResult = {
@@ -2206,6 +2223,10 @@ export const model = {
         let totalCount = 0;
         let offset = startOffset;
         let pageError: string | undefined;
+        const seen = new Set<string>();
+        // Position just past the last match consumed, duplicates included:
+        // where a resumed search continues.
+        let nextPosition = startOffset;
         while (results.length < cap) {
           const params = new URLSearchParams(baseParams);
           params.set("offset", String(offset));
@@ -2225,21 +2246,42 @@ export const model = {
             );
           } catch (e) {
             // With nothing collected there is nothing to keep: fail the run.
-            // After that, keep the pages already fetched (a long search can
-            // run for an hour) and say where to resume.
+            // After that, a transport, server or rate-limit failure keeps the
+            // pages already fetched (a long search can run for an hour) and
+            // says where to resume.
             if (results.length === 0) throw e;
+            // A client error (bad request, lost permission) would fail again
+            // on resume, so it fails the run too.
+            if (
+              e instanceof RedmineApiError && e.status >= 400 &&
+              e.status < 500 && e.status !== 429
+            ) {
+              throw e;
+            }
             pageError = e instanceof Error ? e.message : String(e);
             break;
           }
-          totalCount = data.total_count;
+          totalCount = data.total_count ?? 0;
           const page = data.results ?? [];
-          results.push(...page.slice(0, cap - results.length));
+          // A result that disappears between pages shifts later results back
+          // one place, so the next page can repeat one already collected.
+          const before = results.length;
+          for (const [i, r] of page.entries()) {
+            if (results.length >= cap) break;
+            nextPosition = offset + i + 1;
+            const key = `${r.type}:${r.id}:${r.url}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            results.push(r);
+          }
           offset += page.length;
-          if (page.length === 0 || offset >= totalCount) break;
+          // A page with nothing new (empty, or a server that ignores offset
+          // and repeats itself) ends the loop rather than spinning to the cap.
+          if (results.length === before || offset >= totalCount) break;
         }
 
         const truncated = pageError !== undefined ||
-          startOffset + results.length < totalCount;
+          nextPosition < totalCount;
         if (pageError !== undefined) {
           context.logger.warn(
             "Search for '{query}' stopped after {count} results: {error}; rerun with offset {next} to continue",
@@ -2247,20 +2289,25 @@ export const model = {
               query: args.query,
               count: results.length,
               error: pageError,
-              next: startOffset + results.length,
+              next: nextPosition,
             },
           );
         }
         const handle = await context.writeResource(
           "search_results",
-          await searchDataName(args.query, args.project, args),
+          await searchDataName(
+            args.query,
+            args.project,
+            args,
+            args.offset,
+          ),
           {
             results,
             totalCount,
             query: args.query,
             offset: startOffset,
             truncated,
-            nextOffset: truncated ? startOffset + results.length : undefined,
+            nextOffset: truncated ? nextPosition : undefined,
             error: pageError,
             fetchedAt: new Date().toISOString(),
             durationMs: Date.now() - startMs,
@@ -2410,7 +2457,7 @@ export const model = {
           host,
           apiKey,
           "POST",
-          `/projects/${encodeURIComponent(project)}/versions.json`,
+          `/projects/${projectSegment(project)}/versions.json`,
           { version: payload },
           username,
         );
@@ -2592,7 +2639,7 @@ export const model = {
           host,
           apiKey,
           "GET",
-          `/projects/${encodeURIComponent(project)}/issue_categories.json`,
+          `/projects/${projectSegment(project)}/issue_categories.json`,
           undefined,
           username,
         );

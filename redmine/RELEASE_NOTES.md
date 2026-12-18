@@ -11,12 +11,18 @@ with 457 matches came back with 100 and no sign that the rest existed.
 `search_results` gains optional `offset`, `truncated`, `nextOffset` and `error`
 fields.
 
-**Changed:** If a page after the first fails, `search` now succeeds and keeps
-the pages it already fetched, with `truncated: true`, `error` naming the failure
-and `nextOffset` saying where to resume. Before, any failure lost the whole run.
-A failure on the first page still fails the run. `limit` must now be an integer
-from 1 to 5000. Searches using `titlesOnly`, `allWords`, `openIssuesOnly` or
-`types` get their own data names; searches without them keep the names they had.
+**Changed:** If a page after the first fails with a network error, a server
+error or a rate limit, `search` now succeeds and keeps the pages it already
+fetched, with `truncated: true`, `error` naming the failure and `nextOffset`
+saying where to resume. Before, any failure lost the whole run. A failure on the
+first page, or a client error (400–499 except 429) on any page, still fails the
+run. A match repeated across pages (one that vanished mid-search shifts the rest
+back) is dropped. `limit` must now be an integer from 1 to 5000. Searches using
+`titlesOnly`, `allWords`, `openIssuesOnly`, `types` or an `offset` above 0 get
+their own data names; searches without them keep the names they had. `search`,
+`list_users`, `list_versions`, `create_version` and `list_issue_categories` now
+reject the project identifiers `.` and `..`, which URL parsing resolved to a
+different endpoint.
 
 **Upgrade note:** No globalArguments changes. The model version moves to
 2026.12.18.1 with an identity upgrade, so existing instances need no changes.
