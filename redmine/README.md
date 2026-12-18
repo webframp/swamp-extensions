@@ -266,7 +266,10 @@ new matches, `nextOffset` points past them and the search can be resumed. If it
 is empty, or starts with the same result as the page before while the total is
 unchanged (a server or proxy that ignores `offset`), and Redmine still reports
 more matches, `search` stops with `truncated` true, an `error`, and no
-`nextOffset`, since resuming would return the same page.
+`nextOffset`, since resuming would return the same page. Two coincidences look
+the same and are reported as a stall too: exactly 100 new matches arriving while
+100 old ones are removed (the total does not change), or, when `total_count` is
+missing, exactly 100 new matches. Rerunning the search recovers from either.
 
 Redmine always reports `total_count`. If a proxy drops it, `totalCount` is the
 number of matches seen, plus one while pages come back full, so paging goes on

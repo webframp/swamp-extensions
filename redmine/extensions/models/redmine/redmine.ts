@@ -2238,7 +2238,8 @@ export const model = {
           // easily filled with repeats by a few new matches, which would look
           // like a server that ignores offset.
           params.set("limit", "100");
-          let data: { results: SearchResult[]; total_count: number };
+          // null for a 204, which a search GET should never return.
+          let data: { results?: SearchResult[]; total_count?: number } | null;
           try {
             data = await redmineApi<{
               results: SearchResult[];
@@ -2268,12 +2269,23 @@ export const model = {
             pageError = e instanceof Error ? e.message : String(e);
             break;
           }
+          if (data === null) {
+            // A bodyless response says nothing about the matches: treat it as
+            // a failed page, not as the end of the results.
+            const message =
+              `Redmine returned no body for ${basePath} at offset ${offset}`;
+            if (results.length === 0) throw new Error(message);
+            pageError = message;
+            break;
+          }
           const page = data.results ?? [];
+          const total = data.total_count;
+          const reportedTotal = typeof total === "number";
           // Redmine always sends total_count. If a proxy drops it, count what
           // has been seen, plus one while pages come back full, so paging goes
           // on and truncated says more may remain.
-          totalCount = typeof data.total_count === "number"
-            ? data.total_count
+          totalCount = typeof total === "number"
+            ? total
             : offset + page.length + (page.length >= 100 ? 1 : 0);
           // Redmine lists newest first, so a match added between pages shifts
           // the rest forward one place and the next page repeats a result
@@ -2301,8 +2313,11 @@ export const model = {
           // remain: resuming would get the same page again, so
           // say so and offer no resume point.
           const firstKey = page.length > 0 ? resultKey(page[0]) : undefined;
+          // Without a reported total the made-up one grows every page, so
+          // only the first result can show that offset was ignored.
           const repeatsPrevious = firstKey !== undefined &&
-            firstKey === previousFirstKey && totalCount === previousTotal;
+            firstKey === previousFirstKey &&
+            (!reportedTotal || totalCount === previousTotal);
           previousFirstKey = firstKey;
           previousTotal = totalCount;
           if (results.length === before) {

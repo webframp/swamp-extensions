@@ -1436,6 +1436,10 @@ Deno.test({
       assertEquals(data.results[0].id, 301);
       assertEquals(data.offset, 300);
       assertEquals(data.truncated, true);
+      assertEquals(
+        (data as unknown as { nextOffset?: number }).nextOffset,
+        450,
+      );
     } finally {
       uninstall();
       await server.shutdown();
@@ -1763,6 +1767,65 @@ Deno.test({
       assertEquals(data.results.length, 250);
       assertEquals(data.totalCount, 250);
       assertEquals(data.truncated, false);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search detects ignored offset when total_count is missing",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine(() =>
+      Response.json({ results: searchPage(1000, 0, 100).results })
+    );
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 1000 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, undefined);
+      assertEquals(typeof data.error, "string");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search keeps fetched pages when a later page has no body",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      if (offset === 100) return new Response(null, { status: 204 });
+      return Response.json(searchPage(300, offset, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 300 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(typeof data.error, "string");
     } finally {
       uninstall();
       await server.shutdown();
