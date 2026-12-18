@@ -2269,11 +2269,16 @@ export const model = {
             pageError = e instanceof Error ? e.message : String(e);
             break;
           }
-          if (data === null) {
-            // A bodyless response says nothing about the matches: treat it as
-            // a failed page, not as the end of the results.
-            const message =
-              `Redmine returned no body for ${basePath} at offset ${offset}`;
+          // A bodyless response, or one whose results are not a list, says
+          // nothing about the matches: treat it as a failed page, not as the
+          // end of the results.
+          if (
+            data === null ||
+            (data.results != null && !Array.isArray(data.results))
+          ) {
+            const message = data === null
+              ? `Redmine returned no body for ${basePath} at offset ${offset}`
+              : `Redmine returned results that are not a list for ${basePath} at offset ${offset}`;
             if (results.length === 0) throw new Error(message);
             pageError = message;
             break;

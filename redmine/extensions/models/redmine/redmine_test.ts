@@ -1833,6 +1833,39 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name:
+    "redmine model: search keeps fetched pages when a later page's results are not a list",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const offset = Number(new URL(req.url).searchParams.get("offset"));
+      if (offset === 100) {
+        return Response.json({ results: {}, total_count: 500 });
+      }
+      return Response.json(searchPage(500, offset, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 500 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, 100);
+      assertEquals(data.error?.includes("not a list"), true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
 Deno.test("redmine model: projectSegment rejects dot segments", () => {
   assertEquals(projectSegment("my project"), "my%20project");
   assertEquals(projectSegment("a/b"), "a%2Fb");
