@@ -1,3 +1,26 @@
+## 2026.12.18.1
+
+**Fixed:** `search` returned at most 100 results however large `limit` was,
+because Redmine caps each request at 100 and the method never paged. A search
+with 457 matches came back with 100 and no sign that the rest existed.
+
+**Added:** `search` pages with `offset` until it has `limit` results (default
+25, max 5000). New arguments: `offset` (start further into the matches),
+`titlesOnly`, `allWords`, `openIssuesOnly`, and `types` (any of `issues`,
+`news`, `documents`, `changesets`, `wiki_pages`, `messages`, `projects`).
+`search_results` gains optional `offset`, `truncated`, `nextOffset` and `error`
+fields.
+
+**Changed:** If a page after the first fails, `search` now succeeds and keeps
+the pages it already fetched, with `truncated: true`, `error` naming the failure
+and `nextOffset` saying where to resume. Before, any failure lost the whole run.
+A failure on the first page still fails the run. `limit` must now be an integer
+from 1 to 5000. Searches using `titlesOnly`, `allWords`, `openIssuesOnly` or
+`types` get their own data names; searches without them keep the names they had.
+
+**Upgrade note:** No globalArguments changes. The model version moves to
+2026.12.18.1 with an identity upgrade, so existing instances need no changes.
+
 ## 2026.11.03.1
 
 **Changed:** Bump zod 4.6.5 → 4.6.7

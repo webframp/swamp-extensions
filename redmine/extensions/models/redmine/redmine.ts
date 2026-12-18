@@ -225,6 +225,41 @@ interface RawAttachment {
   created_on: string;
 }
 
+/** Redmine search result types that can be selected with `types`. */
+export const SEARCH_TYPES = [
+  "issues",
+  "news",
+  "documents",
+  "changesets",
+  "wiki_pages",
+  "messages",
+  "projects",
+] as const;
+
+/** Search filters that change which results match, and so the data name. */
+export interface SearchFilters {
+  titlesOnly?: boolean;
+  allWords?: boolean;
+  openIssuesOnly?: boolean;
+  types?: Array<typeof SEARCH_TYPES[number]>;
+}
+
+function normalizeSearchFilters(
+  filters: SearchFilters | undefined,
+): Record<string, unknown> | undefined {
+  if (!filters) return undefined;
+  const out: Record<string, unknown> = {};
+  if (filters.titlesOnly !== undefined) out.titlesOnly = filters.titlesOnly;
+  if (filters.allWords !== undefined) out.allWords = filters.allWords;
+  if (filters.openIssuesOnly !== undefined) {
+    out.openIssuesOnly = filters.openIssuesOnly;
+  }
+  if (filters.types !== undefined) {
+    out.types = [...new Set(filters.types)].sort();
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Data name for search results. The readable part is lossy (punctuation
  * becomes `_`, truncated to 40 characters), so a hash of the exact query and
@@ -233,10 +268,16 @@ interface RawAttachment {
 export async function searchDataName(
   query: string,
   project: string | undefined,
+  filters?: SearchFilters,
 ): Promise<string> {
+  // Unfiltered searches keep the hash input they had before filters existed,
+  // so their data names do not change.
+  const key: unknown[] = [query, project ?? null];
+  const f = normalizeSearchFilters(filters);
+  if (f) key.push(f);
   const digest = await crypto.subtle.digest(
     "SHA-1",
-    new TextEncoder().encode(JSON.stringify([query, project ?? null])),
+    new TextEncoder().encode(JSON.stringify(key)),
   );
   const hash = Array.from(new Uint8Array(digest).slice(0, 4))
     .map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -420,6 +461,7 @@ type MethodContext = {
   };
   logger: {
     info: (msg: string, props: Record<string, unknown>) => void;
+    warn: (msg: string, props: Record<string, unknown>) => void;
   };
 };
 
@@ -430,7 +472,7 @@ type MethodContext = {
 /** Redmine issue tracker model definition for swamp. */
 export const model = {
   type: "@webframp/redmine",
-  version: "2026.11.03.1",
+  version: "2026.12.18.1",
 
   upgrades: [
     {
@@ -576,6 +618,12 @@ export const model = {
     {
       toVersion: "2026.11.03.1",
       description: "No schema changes — dependency/license maintenance bump",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.18.1",
+      description:
+        "No globalArguments changes — search pages past Redmine's 100-result cap and takes offset, titlesOnly, allWords, openIssuesOnly and types; search_results gains optional offset, truncated, nextOffset and error fields",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -907,6 +955,18 @@ export const model = {
         })),
         totalCount: z.number(),
         query: z.string(),
+        offset: z.number().optional().describe(
+          "Offset of the first returned result within totalCount",
+        ),
+        truncated: z.boolean().optional().describe(
+          "True when more matches exist past the returned results",
+        ),
+        nextOffset: z.number().optional().describe(
+          "Offset to pass to continue a truncated search",
+        ),
+        error: z.string().optional().describe(
+          "Why paging stopped early; results hold the pages fetched before it",
+        ),
         fetchedAt: z.string(),
         durationMs: z.number().optional().describe(
           "Method execution duration in milliseconds",
@@ -2075,7 +2135,8 @@ export const model = {
     },
 
     search: {
-      description: "Search across issues, projects, and wiki pages",
+      description:
+        "Search across issues, projects, and wiki pages. Pages through Redmine's 100-per-request cap with offset until limit results are collected; truncated says whether more matches remain.",
       arguments: z.object({
         query: z.string().min(1, "query must not be empty").describe(
           "Search query",
@@ -2083,59 +2144,134 @@ export const model = {
         project: z.string().optional().describe(
           "Scope search to project identifier",
         ),
-        limit: z.number().optional().describe("Max results (default 25)"),
+        limit: z.number().int().min(1).max(5000).optional().describe(
+          "Max results (default 25, max 5000); fetched 100 per request",
+        ),
+        offset: z.number().int().min(0).optional().describe(
+          "Skip this many matches before collecting results (default 0)",
+        ),
+        titlesOnly: z.boolean().optional().describe(
+          "Match the query against titles only",
+        ),
+        allWords: z.boolean().optional().describe(
+          "Require every word of the query (Redmine default true); false matches any word",
+        ),
+        openIssuesOnly: z.boolean().optional().describe(
+          "Return only open issues",
+        ),
+        types: z.array(z.enum(SEARCH_TYPES)).min(1).optional().describe(
+          "Result types to search; omitted = every type Redmine searches by default",
+        ),
       }),
       execute: async (
-        args: { query: string; project?: string; limit?: number },
+        args: {
+          query: string;
+          project?: string;
+          limit?: number;
+          offset?: number;
+        } & SearchFilters,
         context: MethodContext,
       ) => {
         const startMs = Date.now();
         const { host, apiKey, username } = context.globalArgs;
-        const params = new URLSearchParams({ q: args.query });
-        if (args.limit !== undefined) {
-          params.set("limit", String(args.limit));
+        const baseParams = new URLSearchParams({ q: args.query });
+        if (args.titlesOnly !== undefined) {
+          baseParams.set("titles_only", args.titlesOnly ? "1" : "0");
+        }
+        if (args.allWords !== undefined) {
+          baseParams.set("all_words", args.allWords ? "1" : "0");
+        }
+        if (args.openIssuesOnly !== undefined) {
+          baseParams.set("open_issues", args.openIssuesOnly ? "1" : "0");
+        }
+        for (const t of args.types ?? []) {
+          baseParams.set(t, "1");
         }
 
         const basePath = args.project
           ? `/projects/${encodeURIComponent(args.project)}/search.json`
           : "/search.json";
 
-        const data = await redmineApi<{
-          results: Array<{
-            id: number;
-            title: string;
-            type: string;
-            url: string;
-            description: string;
-            datetime: string;
-          }>;
-          total_count: number;
-        }>(
-          host,
-          apiKey,
-          "GET",
-          `${basePath}?${params}`,
-          undefined,
-          username,
-        );
+        type SearchResult = {
+          id: number;
+          title: string;
+          type: string;
+          url: string;
+          description: string;
+          datetime: string;
+        };
+        const cap = args.limit ?? 25;
+        const startOffset = args.offset ?? 0;
+        const results: SearchResult[] = [];
+        let totalCount = 0;
+        let offset = startOffset;
+        let pageError: string | undefined;
+        while (results.length < cap) {
+          const params = new URLSearchParams(baseParams);
+          params.set("offset", String(offset));
+          params.set("limit", String(Math.min(100, cap - results.length)));
+          let data: { results: SearchResult[]; total_count: number };
+          try {
+            data = await redmineApi<{
+              results: SearchResult[];
+              total_count: number;
+            }>(
+              host,
+              apiKey,
+              "GET",
+              `${basePath}?${params}`,
+              undefined,
+              username,
+            );
+          } catch (e) {
+            // With nothing collected there is nothing to keep: fail the run.
+            // After that, keep the pages already fetched (a long search can
+            // run for an hour) and say where to resume.
+            if (results.length === 0) throw e;
+            pageError = e instanceof Error ? e.message : String(e);
+            break;
+          }
+          totalCount = data.total_count;
+          const page = data.results ?? [];
+          results.push(...page.slice(0, cap - results.length));
+          offset += page.length;
+          if (page.length === 0 || offset >= totalCount) break;
+        }
 
+        const truncated = pageError !== undefined ||
+          startOffset + results.length < totalCount;
+        if (pageError !== undefined) {
+          context.logger.warn(
+            "Search for '{query}' stopped after {count} results: {error}; rerun with offset {next} to continue",
+            {
+              query: args.query,
+              count: results.length,
+              error: pageError,
+              next: startOffset + results.length,
+            },
+          );
+        }
         const handle = await context.writeResource(
           "search_results",
-          await searchDataName(args.query, args.project),
+          await searchDataName(args.query, args.project, args),
           {
-            results: data.results,
-            totalCount: data.total_count,
+            results,
+            totalCount,
             query: args.query,
+            offset: startOffset,
+            truncated,
+            nextOffset: truncated ? startOffset + results.length : undefined,
+            error: pageError,
             fetchedAt: new Date().toISOString(),
             durationMs: Date.now() - startMs,
             collectedBy: EXTENSION_NAME,
           },
         );
 
-        context.logger.info("Search for '{query}' returned {count} results", {
-          query: args.query,
-          count: data.total_count,
-        });
+        context.logger.info(
+          "Search for '{query}' returned {count} of {total} results",
+          { query: args.query, count: results.length, total: totalCount },
+        );
         return { dataHandles: [handle] };
       },
     },

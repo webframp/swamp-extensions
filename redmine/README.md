@@ -213,9 +213,11 @@ numeric IDs; `search` wrote the bare sanitized query (a search for `all` or `42`
 collided with the others); and `list_users`, `list_versions`,
 `list_time_entries` and `list_issue_categories` wrote the bare project
 identifier. Each overwrote the others. Within a method, the name includes every
-filter, so different filters do not overwrite each other either. `limit` and
-`sort` are not filters and are not in the name: runs that differ only in those
-share it.
+filter, so different filters do not overwrite each other either. `limit`,
+`offset` and `sort` are not filters and are not in the name: runs that differ
+only in those share it. For `search`, `titlesOnly`, `allWords`, `openIssuesOnly`
+and `types` are filters and go into the hash; a search with none of them keeps
+the name it had before they existed.
 
 | Method                                      | Spec               | Data name                                           |
 | ------------------------------------------- | ------------------ | --------------------------------------------------- |
@@ -234,6 +236,19 @@ share it.
 | `list_issue_categories`                     | `issue_categories` | `issue-categories-<project>`                        |
 | `list_attachments`, `download_attachments`  | `attachments`      | `attachments-<issueId>`                             |
 | `download_attachments`                      | `attachment`       | `attachment-<issueId>-<attachmentId>`               |
+
+### Search paging
+
+Redmine returns at most 100 search results per request. `search` pages with
+`offset` until it has `limit` results (default 25, max 5000) or runs out, so one
+run can collect every match. `totalCount` is the number of matches Redmine
+reports, `offset` is where the returned results start, and `truncated` is true
+when matches remain past the last one returned. To continue a truncated search,
+run it again with `offset` set to `nextOffset`.
+
+If a page after the first fails, the run still succeeds and keeps the pages it
+fetched, with `truncated` true, `error` saying what failed and `nextOffset`
+saying where to resume. A failure on the first page fails the run.
 
 ### Reports and workflows referenced in README do not exist here
 
