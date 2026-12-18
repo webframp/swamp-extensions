@@ -1581,23 +1581,26 @@ Deno.test({
 
 Deno.test({
   name:
-    "redmine model: search drops a result repeated across pages and resumes past it",
+    "redmine model: search drops a result a new match pushes onto the next page",
   sanitizeResources: false,
   fn: async () => {
+    // Redmine lists newest first. After the first page is served a new match
+    // (id 0) arrives at the front, so every later match moves forward one
+    // place and the second page starts with id 100, already collected.
+    let served = 0;
     const { url, server } = startMockRedmine((req) => {
       const u = new URL(req.url);
       const offset = Number(u.searchParams.get("offset"));
       const limit = Number(u.searchParams.get("limit"));
-      // Item 100 vanished after page one was served: page two starts at 101
-      // shifted back one place, so it repeats item 100 at position 100.
-      const page = searchPage(300, offset, limit);
-      if (offset === 100) {
-        page.results = [
-          searchPage(300, 99, 1).results[0],
-          ...searchPage(300, 100, limit - 1).results,
-        ];
-      }
-      return Response.json(page);
+      const all = served === 0 ? searchPage(300, 0, 300).results : [
+        { ...searchPage(1, 0, 1).results[0], id: 0, url: "new" },
+        ...searchPage(300, 0, 300).results,
+      ];
+      served++;
+      return Response.json({
+        results: all.slice(offset, offset + limit),
+        total_count: all.length,
+      });
     });
     const uninstall = installFetchMock(TEST_HOST, url);
     try {
@@ -1608,11 +1611,12 @@ Deno.test({
         truncated: boolean;
         nextOffset?: number;
       };
-      const ids = data.results.map((r) => r.id);
-      assertEquals(new Set(ids).size, ids.length);
-      assertEquals(data.results.length, 150);
+      assertEquals(
+        data.results.map((r) => r.id),
+        Array.from({ length: 150 }, (_, i) => i + 1),
+      );
       assertEquals(data.truncated, true);
-      // 100 from page one, then position 100 (the repeat) and 50 new ones.
+      // 150 new results plus the repeat consumed: resume at position 151.
       assertEquals(data.nextOffset, 151);
     } finally {
       uninstall();
@@ -1638,9 +1642,48 @@ Deno.test({
       const data = ctx.getWrittenResources()[0].data as {
         results: unknown[];
         truncated: boolean;
+        nextOffset?: number;
+        error?: string;
       };
       assertEquals(data.results.length, 100);
       assertEquals(data.truncated, true);
+      // Resuming would get the same page again, so no resume point is given.
+      assertEquals(data.nextOffset, undefined);
+      assertEquals(data.error?.includes("no new results at offset 100"), true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search gives no resume point when pages run dry early",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      return Response.json(
+        offset >= 100
+          ? { results: [], total_count: 457 }
+          : searchPage(457, offset, Number(u.searchParams.get("limit"))),
+      );
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 500 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, undefined);
+      assertEquals(typeof data.error, "string");
     } finally {
       uninstall();
       await server.shutdown();

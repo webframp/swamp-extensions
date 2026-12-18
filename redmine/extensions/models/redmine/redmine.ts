@@ -2223,6 +2223,7 @@ export const model = {
         let totalCount = 0;
         let offset = startOffset;
         let pageError: string | undefined;
+        let stalled = false;
         const seen = new Set<string>();
         // Position just past the last match consumed, duplicates included:
         // where a resumed search continues.
@@ -2263,8 +2264,12 @@ export const model = {
           }
           totalCount = data.total_count ?? 0;
           const page = data.results ?? [];
-          // A result that disappears between pages shifts later results back
-          // one place, so the next page can repeat one already collected.
+          // Redmine lists newest first, so a match added between pages shifts
+          // the rest forward one place and the next page repeats a result
+          // already collected; that repeat is dropped. (A match removed
+          // between pages shifts them back and one is skipped, which the API
+          // gives no way to detect.)
+          const pageStart = offset;
           const before = results.length;
           for (const [i, r] of page.entries()) {
             if (results.length >= cap) break;
@@ -2277,12 +2282,27 @@ export const model = {
           offset += page.length;
           // A page with nothing new (empty, or a server that ignores offset
           // and repeats itself) ends the loop rather than spinning to the cap.
-          if (results.length === before || offset >= totalCount) break;
+          // If the server still reports matches past it, resuming would get
+          // the same page again, so say so and offer no resume point.
+          if (results.length === before) {
+            if (pageStart < totalCount) {
+              stalled = true;
+              pageError =
+                `Redmine returned no new results at offset ${pageStart} although it reports ${totalCount} matches`;
+            }
+            break;
+          }
+          if (offset >= totalCount) break;
         }
 
         const truncated = pageError !== undefined ||
           nextPosition < totalCount;
-        if (pageError !== undefined) {
+        if (stalled) {
+          context.logger.warn(
+            "Search for '{query}' stopped after {count} results: {error}; resuming would return the same page",
+            { query: args.query, count: results.length, error: pageError },
+          );
+        } else if (pageError !== undefined) {
           context.logger.warn(
             "Search for '{query}' stopped after {count} results: {error}; rerun with offset {next} to continue",
             {
@@ -2307,7 +2327,7 @@ export const model = {
             query: args.query,
             offset: startOffset,
             truncated,
-            nextOffset: truncated ? nextPosition : undefined,
+            nextOffset: truncated && !stalled ? nextPosition : undefined,
             error: pageError,
             fetchedAt: new Date().toISOString(),
             durationMs: Date.now() - startMs,

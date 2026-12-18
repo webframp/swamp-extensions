@@ -254,9 +254,16 @@ resume. A failure on the first page, or a client error (400–499 except 429) on
 any page, fails the run, since resuming would fail the same way. Each chunk
 fetched with a different `offset` is stored under its own data name.
 
-A match that disappears while a search is paging (deleted, or no longer visible)
-moves later matches back one place, so the next page can repeat one already
-collected. `search` drops the repeat; `nextOffset` still counts it.
+Redmine lists search results newest first. A match added while a search is
+paging moves later matches forward one place, so the next page repeats one
+already collected; `search` drops the repeat, and `nextOffset` still counts it.
+A match removed while paging moves them back one place, so one is skipped. The
+API gives no way to detect that; rerun the search if it matters.
+
+If a page brings nothing new although Redmine still reports more matches (a
+server or proxy that ignores `offset`, or a count that disagrees with its
+pages), `search` stops with `truncated` true, an `error`, and no `nextOffset`,
+since resuming would return the same page.
 
 Redmine reads its search flags by presence, not value: `titles_only=0` turns
 title-only search on. `titlesOnly: false` and `openIssuesOnly: false` are
