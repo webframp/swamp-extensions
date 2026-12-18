@@ -12,20 +12,20 @@ with 457 matches came back with 100 and no sign that the rest existed.
 fields.
 
 **Changed:** If a page after the first fails with a network error, a server
-error or a rate limit, `search` now succeeds and keeps the pages it already
-fetched, with `truncated: true`, `error` naming the failure and `nextOffset`
-saying where to resume. Before, any failure lost the whole run. A failure on the
-first page, or a client error (400–499 except 429) on any page, still fails the
-run. A match repeated across pages (a new match arriving mid-search pushes one
-onto the next page) is dropped, and a search whose pages run dry, or a server
-that ignores `offset`, stops with an `error` and no `nextOffset` while Redmine
-still reports more matches. Requests always ask for a full page of 100. `limit`
-must now be an integer from 1 to 5000. Searches using `titlesOnly`, `allWords`,
-`openIssuesOnly`, `types` or an `offset` above 0 get their own data names;
-searches without them keep the names they had. `search`, `list_users`,
-`list_versions`, `create_version` and `list_issue_categories` now reject the
-project identifiers `.` and `..`, which URL parsing resolved to a different
-endpoint.
+error, a rate limit or an empty response body, `search` now succeeds and keeps
+the pages it already fetched, with `truncated: true`, `error` naming the failure
+and `nextOffset` saying where to resume. Before, any failure lost the whole run.
+A failure on the first page, or a client error (400–499 except 429) on any page,
+still fails the run. A match repeated across pages (a new match arriving
+mid-search pushes one onto the next page) is dropped, and a search whose pages
+run dry, or a server that ignores `offset`, stops with an `error` and no
+`nextOffset` while Redmine still reports more matches. Requests always ask for a
+full page of 100. `limit` must now be an integer from 1 to 5000. Searches using
+`titlesOnly`, `allWords`, `openIssuesOnly`, `types` or an `offset` above 0 get
+their own data names; searches without them keep the names they had. `search`,
+`list_users`, `list_versions`, `create_version` and `list_issue_categories` now
+reject the project identifiers `.` and `..`, which URL parsing resolved to a
+different endpoint.
 
 **Upgrade note:** No globalArguments changes. The model version moves to
 2026.12.18.1 with an identity upgrade, so existing instances need no changes.

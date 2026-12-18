@@ -247,12 +247,13 @@ reports, `offset` is where the returned results start, and `truncated` is true
 when matches remain past the last one returned. To continue a truncated search,
 run it again with `offset` set to `nextOffset`.
 
-If a page after the first fails with a network error, a server error (5xx) or a
-rate limit (429), the run still succeeds and keeps the pages it fetched, with
-`truncated` true, `error` saying what failed and `nextOffset` saying where to
-resume. A failure on the first page, or a client error (400–499 except 429) on
-any page, fails the run, since resuming would fail the same way. Each chunk
-fetched with a different `offset` is stored under its own data name.
+If a page after the first fails with a network error, a server error (5xx), a
+rate limit (429) or an empty response body, the run still succeeds and keeps the
+pages it fetched, with `truncated` true, `error` saying what failed and
+`nextOffset` saying where to resume. A failure on the first page, or a client
+error (400–499 except 429) on any page, fails the run, since resuming would fail
+the same way. Each chunk fetched with a different `offset` is stored under its
+own data name.
 
 Redmine lists search results newest first. A match added while a search is
 paging moves later matches forward one place, so the next page repeats one
