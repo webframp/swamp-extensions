@@ -8,9 +8,11 @@ import {
   assertRejects,
 } from "jsr:@std/assert@1.0.19";
 import { createModelTestContext } from "@swamp-club/swamp-testing";
+import { RedmineApiError } from "./_lib/api.ts";
 import {
   isIsoDate,
   model,
+  projectSegment,
   searchDataName,
   servedHtmlInsteadOf,
   UPLOAD_TIMEOUT_MS,
@@ -1332,6 +1334,660 @@ Deno.test({
       await server.shutdown();
     }
   },
+});
+
+function searchPage(total: number, offset: number, limit: number) {
+  const n = Math.max(0, Math.min(limit, total - offset));
+  return {
+    results: Array.from({ length: n }, (_, i) => ({
+      id: offset + i + 1,
+      title: `Issue ${offset + i + 1}`,
+      type: "issue",
+      url: `https://example.com/issues/${offset + i + 1}`,
+      description: "",
+      datetime: "2026-04-30T00:00:00Z",
+    })),
+    total_count: total,
+  };
+}
+
+Deno.test({
+  name: "redmine model: search pages past 100 results with offset",
+  sanitizeResources: false,
+  fn: async () => {
+    const requests: Array<{ offset: string | null; limit: string | null }> = [];
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset") ?? "0");
+      const limit = Number(u.searchParams.get("limit") ?? "25");
+      requests.push({
+        offset: u.searchParams.get("offset"),
+        limit: u.searchParams.get("limit"),
+      });
+      return Response.json(searchPage(250, offset, Math.min(limit, 100)));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { context, getWrittenResources } = makeContext();
+      await model.methods.search.execute(
+        { query: "cdk", limit: 1000 },
+        context as unknown as Parameters<
+          typeof model.methods.search.execute
+        >[1],
+      );
+      assertEquals(requests, [
+        { offset: "0", limit: "100" },
+        { offset: "100", limit: "100" },
+        { offset: "200", limit: "100" },
+      ]);
+      const data = getWrittenResources()[0].data as {
+        results: Array<{ id: number }>;
+        totalCount: number;
+        truncated: boolean;
+        offset: number;
+      };
+      assertEquals(data.results.length, 250);
+      assertEquals(data.results[249].id, 250);
+      assertEquals(data.totalCount, 250);
+      assertEquals(data.truncated, false);
+      assertEquals(data.offset, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search stops at limit and reports truncation",
+  sanitizeResources: false,
+  fn: async () => {
+    const offsets: string[] = [];
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      offsets.push(
+        `${u.searchParams.get("offset")}:${u.searchParams.get("limit")}`,
+      );
+      return Response.json(
+        searchPage(
+          457,
+          Number(u.searchParams.get("offset")),
+          Number(u.searchParams.get("limit")),
+        ),
+      );
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { context, getWrittenResources } = makeContext();
+      await model.methods.search.execute(
+        { query: "aws cdk", limit: 150, offset: 300 },
+        context as unknown as Parameters<
+          typeof model.methods.search.execute
+        >[1],
+      );
+      // Full pages are always requested and trimmed to limit locally.
+      assertEquals(offsets, ["300:100", "400:100"]);
+      const data = getWrittenResources()[0].data as {
+        results: Array<{ id: number }>;
+        truncated: boolean;
+        offset: number;
+      };
+      assertEquals(data.results.length, 150);
+      assertEquals(data.results[0].id, 301);
+      assertEquals(data.offset, 300);
+      assertEquals(data.truncated, true);
+      assertEquals(
+        (data as unknown as { nextOffset?: number }).nextOffset,
+        450,
+      );
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search keeps fetched pages when a later page fails",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      if (offset === 200) {
+        return new Response("boom", { status: 500 });
+      }
+      return Response.json(
+        searchPage(500, offset, Number(u.searchParams.get("limit"))),
+      );
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { context, getWrittenResources } = makeContext();
+      await model.methods.search.execute(
+        { query: "cdk", limit: 500 },
+        context as unknown as Parameters<
+          typeof model.methods.search.execute
+        >[1],
+      );
+      const data = getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 200);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, 200);
+      assertEquals(data.error?.includes("500"), true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search fails when the first page fails",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine(() =>
+      new Response("boom", { status: 500 })
+    );
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { context, getWrittenResources } = makeContext();
+      let threw = false;
+      try {
+        await model.methods.search.execute(
+          { query: "cdk", limit: 500 },
+          context as unknown as Parameters<
+            typeof model.methods.search.execute
+          >[1],
+        );
+      } catch {
+        threw = true;
+      }
+      assertEquals(threw, true);
+      assertEquals(getWrittenResources().length, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+function searchExec(args: Record<string, unknown>) {
+  const ctx = makeContext();
+  const run = model.methods.search.execute(
+    args as unknown as Parameters<typeof model.methods.search.execute>[0],
+    ctx.context as unknown as Parameters<
+      typeof model.methods.search.execute
+    >[1],
+  );
+  return { run, ctx };
+}
+
+Deno.test({
+  name:
+    "redmine model: search leaves false titlesOnly and openIssuesOnly unsent",
+  sanitizeResources: false,
+  fn: async () => {
+    let captured: URLSearchParams | undefined;
+    const { url, server } = startMockRedmine((req) => {
+      captured = new URL(req.url).searchParams;
+      return Response.json(searchPage(0, 0, 0));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run } = searchExec({
+        query: "cdk",
+        titlesOnly: false,
+        openIssuesOnly: false,
+        allWords: true,
+      });
+      await run;
+      assertEquals(captured?.has("titles_only"), false);
+      assertEquals(captured?.has("open_issues"), false);
+      assertEquals(captured?.get("all_words"), "1");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search fails on a client error after the first page",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      if (offset === 100) {
+        return Response.json({ errors: ["Forbidden"] }, { status: 403 });
+      }
+      return Response.json(
+        searchPage(300, offset, Number(u.searchParams.get("limit"))),
+      );
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 300 });
+      const err = await assertRejects(() => run, RedmineApiError);
+      assertEquals(err.status, 403);
+      assertEquals(ctx.getWrittenResources().length, 0);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search drops a result a new match pushes onto the next page",
+  sanitizeResources: false,
+  fn: async () => {
+    // Redmine lists newest first. After the first page is served a new match
+    // (id 0) arrives at the front, so every later match moves forward one
+    // place and the second page starts with id 100, already collected.
+    let served = 0;
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      const limit = Number(u.searchParams.get("limit"));
+      const all = served === 0 ? searchPage(300, 0, 300).results : [
+        { ...searchPage(1, 0, 1).results[0], id: 0, url: "new" },
+        ...searchPage(300, 0, 300).results,
+      ];
+      served++;
+      return Response.json({
+        results: all.slice(offset, offset + limit),
+        total_count: all.length,
+      });
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 150 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: Array<{ id: number }>;
+        truncated: boolean;
+        nextOffset?: number;
+      };
+      assertEquals(
+        data.results.map((r) => r.id),
+        Array.from({ length: 150 }, (_, i) => i + 1),
+      );
+      assertEquals(data.truncated, true);
+      // 150 new results plus the repeat consumed: resume at position 151.
+      assertEquals(data.nextOffset, 151);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search stops when a server ignores offset",
+  sanitizeResources: false,
+  fn: async () => {
+    let requests = 0;
+    const { url, server } = startMockRedmine(() => {
+      requests++;
+      return Response.json(searchPage(1000, 0, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 1000 });
+      await run;
+      assertEquals(requests, 2);
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      // Resuming would get the same page again, so no resume point is given.
+      assertEquals(data.nextOffset, undefined);
+      assertEquals(data.error?.includes("no new results at offset 100"), true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search gives no resume point when pages run dry early",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      return Response.json(
+        offset >= 100
+          ? { results: [], total_count: 457 }
+          : searchPage(457, offset, Number(u.searchParams.get("limit"))),
+      );
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 500 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, undefined);
+      assertEquals(typeof data.error, "string");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search resumes past a page filled with repeats by new matches",
+  sanitizeResources: false,
+  fn: async () => {
+    // 100 new matches arrive after the first page, so the second page holds
+    // only results already collected. That is not a stall: resume past it.
+    let served = 0;
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      const limit = Number(u.searchParams.get("limit"));
+      const base = searchPage(300, 0, 300).results;
+      const fresh = Array.from({ length: 100 }, (_, i) => ({
+        ...base[0],
+        id: 1000 + i,
+        url: `new-${i}`,
+      }));
+      const all = served === 0 ? base : [...fresh, ...base];
+      served++;
+      return Response.json({
+        results: all.slice(offset, offset + limit),
+        total_count: all.length,
+      });
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 300 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.error, undefined);
+      assertEquals(data.nextOffset, 200);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "redmine model: search keeps paging when total_count is missing",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const page = searchPage(
+        250,
+        Number(u.searchParams.get("offset")),
+        Number(u.searchParams.get("limit")),
+      );
+      return Response.json({ results: page.results });
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 1000 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        totalCount: number;
+      };
+      assertEquals(data.results.length, 250);
+      assertEquals(data.totalCount, 250);
+      assertEquals(data.truncated, false);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search detects ignored offset when total_count is missing",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine(() =>
+      Response.json({ results: searchPage(1000, 0, 100).results })
+    );
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 1000 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, undefined);
+      assertEquals(typeof data.error, "string");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search keeps fetched pages when a later page has no body",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const u = new URL(req.url);
+      const offset = Number(u.searchParams.get("offset"));
+      if (offset === 100) return new Response(null, { status: 204 });
+      return Response.json(searchPage(300, offset, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 300 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(typeof data.error, "string");
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search keeps fetched pages when a later page's results are not a list",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const offset = Number(new URL(req.url).searchParams.get("offset"));
+      if (offset === 100) {
+        return Response.json({ results: {}, total_count: 500 });
+      }
+      return Response.json(searchPage(500, offset, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 500 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, 100);
+      assertEquals(data.error?.includes("not a list"), true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "redmine model: search keeps fetched pages when a later page holds a null result",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server } = startMockRedmine((req) => {
+      const offset = Number(new URL(req.url).searchParams.get("offset"));
+      if (offset === 100) {
+        return Response.json({ results: [null], total_count: 500 });
+      }
+      return Response.json(searchPage(500, offset, 100));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { run, ctx } = searchExec({ query: "cdk", limit: 500 });
+      await run;
+      const data = ctx.getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+        nextOffset?: number;
+        error?: string;
+      };
+      assertEquals(data.results.length, 100);
+      assertEquals(data.truncated, true);
+      assertEquals(data.nextOffset, 100);
+      assertEquals(data.error?.includes("not a list of results"), true);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test("redmine model: projectSegment rejects dot segments", () => {
+  assertEquals(projectSegment("my project"), "my%20project");
+  assertEquals(projectSegment("a/b"), "a%2Fb");
+  for (const bad of [".", ".."]) {
+    let threw = false;
+    try {
+      projectSegment(bad);
+    } catch {
+      threw = true;
+    }
+    assertEquals(threw, true);
+  }
+});
+
+Deno.test({
+  name: "redmine model: search sends filter parameters",
+  sanitizeResources: false,
+  fn: async () => {
+    let captured: URLSearchParams | undefined;
+    const { url, server } = startMockRedmine((req) => {
+      captured = new URL(req.url).searchParams;
+      return Response.json(searchPage(0, 0, 0));
+    });
+    const uninstall = installFetchMock(TEST_HOST, url);
+    try {
+      const { context, getWrittenResources } = makeContext();
+      await model.methods.search.execute(
+        {
+          query: "cdk",
+          titlesOnly: true,
+          allWords: false,
+          openIssuesOnly: true,
+          types: ["issues", "wiki_pages"],
+        },
+        context as unknown as Parameters<
+          typeof model.methods.search.execute
+        >[1],
+      );
+      assertEquals(captured?.get("titles_only"), "1");
+      // Redmine reads any non-blank value as true; off is an empty value.
+      assertEquals(captured?.get("all_words"), "");
+      assertEquals(captured?.get("open_issues"), "1");
+      assertEquals(captured?.get("issues"), "1");
+      assertEquals(captured?.get("wiki_pages"), "1");
+      assertEquals(captured?.get("projects"), null);
+      const data = getWrittenResources()[0].data as {
+        results: unknown[];
+        truncated: boolean;
+      };
+      assertEquals(data.results.length, 0);
+      assertEquals(data.truncated, false);
+    } finally {
+      uninstall();
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test("redmine model: search rejects a limit above 5000 and an empty types list", () => {
+  const args = model.methods.search.arguments;
+  assertEquals(args.safeParse({ query: "x", limit: 5001 }).success, false);
+  assertEquals(args.safeParse({ query: "x", types: [] }).success, false);
+  assertEquals(args.safeParse({ query: "x", types: ["bogus"] }).success, false);
+  assertEquals(args.safeParse({ query: "x", limit: 5000 }).success, true);
+});
+
+Deno.test("redmine model: searchDataName separates filters and resume offsets, not limit", async () => {
+  const plain = await searchDataName("cdk", undefined);
+  assertEquals(plain, await searchDataName("cdk", undefined, {}));
+  const titles = await searchDataName("cdk", undefined, { titlesOnly: true });
+  assertEquals(plain === titles, false);
+  assertEquals(
+    await searchDataName("cdk", undefined, { types: ["wiki_pages", "issues"] }),
+    await searchDataName("cdk", undefined, { types: ["issues", "wiki_pages"] }),
+  );
+  assertEquals(
+    plain,
+    await searchDataName(
+      "cdk",
+      undefined,
+      { limit: 500 } as unknown as Parameters<typeof searchDataName>[2],
+      0,
+    ),
+  );
+  // A resumed chunk does not replace the one before it.
+  assertEquals(
+    plain === await searchDataName("cdk", undefined, {}, 2100),
+    false,
+  );
 });
 
 // ---------------------------------------------------------------------------

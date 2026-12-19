@@ -13,6 +13,7 @@ import { z } from "npm:zod@4.6.7";
 import {
   MAX_DOWNLOAD_BYTES,
   redmineApi,
+  RedmineApiError,
   redmineApiPaginated,
   redmineDownload,
   RedmineDownloadTooLargeError,
@@ -226,6 +227,53 @@ interface RawAttachment {
 }
 
 /**
+ * URL path segment for a project identifier. Rejects `.` and `..`, which URL
+ * parsing would treat as dot segments and resolve to a different endpoint
+ * (`/projects/../search.json` becomes `/search.json`).
+ */
+export function projectSegment(project: string): string {
+  if (project === "." || project === "..") {
+    throw new Error(`Invalid project identifier "${project}"`);
+  }
+  return encodeURIComponent(project);
+}
+
+/** Redmine search result types that can be selected with `types`. */
+export const SEARCH_TYPES = [
+  "issues",
+  "news",
+  "documents",
+  "changesets",
+  "wiki_pages",
+  "messages",
+  "projects",
+] as const;
+
+/** Search filters that change which results match, and so the data name. */
+export interface SearchFilters {
+  titlesOnly?: boolean;
+  allWords?: boolean;
+  openIssuesOnly?: boolean;
+  types?: Array<typeof SEARCH_TYPES[number]>;
+}
+
+function normalizeSearchFilters(
+  filters: SearchFilters | undefined,
+): Record<string, unknown> | undefined {
+  if (!filters) return undefined;
+  const out: Record<string, unknown> = {};
+  if (filters.titlesOnly !== undefined) out.titlesOnly = filters.titlesOnly;
+  if (filters.allWords !== undefined) out.allWords = filters.allWords;
+  if (filters.openIssuesOnly !== undefined) {
+    out.openIssuesOnly = filters.openIssuesOnly;
+  }
+  if (filters.types !== undefined) {
+    out.types = [...new Set(filters.types)].sort();
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
  * Data name for search results. The readable part is lossy (punctuation
  * becomes `_`, truncated to 40 characters), so a hash of the exact query and
  * project scope keeps `foo bar` and `foo-bar` apart.
@@ -233,10 +281,20 @@ interface RawAttachment {
 export async function searchDataName(
   query: string,
   project: string | undefined,
+  filters?: SearchFilters,
+  offset?: number,
 ): Promise<string> {
+  // Unfiltered searches from offset 0 keep the hash input they had before
+  // filters and offset existed, so their data names do not change. A resumed
+  // search (offset > 0) gets its own name, so it does not replace the chunk
+  // before it as the latest version.
+  const key: unknown[] = [query, project ?? null];
+  const f = normalizeSearchFilters(filters);
+  if (f) key.push(f);
+  if (offset !== undefined && offset > 0) key.push({ offset });
   const digest = await crypto.subtle.digest(
     "SHA-1",
-    new TextEncoder().encode(JSON.stringify([query, project ?? null])),
+    new TextEncoder().encode(JSON.stringify(key)),
   );
   const hash = Array.from(new Uint8Array(digest).slice(0, 4))
     .map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -420,6 +478,7 @@ type MethodContext = {
   };
   logger: {
     info: (msg: string, props: Record<string, unknown>) => void;
+    warn: (msg: string, props: Record<string, unknown>) => void;
   };
 };
 
@@ -430,7 +489,7 @@ type MethodContext = {
 /** Redmine issue tracker model definition for swamp. */
 export const model = {
   type: "@webframp/redmine",
-  version: "2026.11.03.1",
+  version: "2026.12.18.1",
 
   upgrades: [
     {
@@ -576,6 +635,12 @@ export const model = {
     {
       toVersion: "2026.11.03.1",
       description: "No schema changes — dependency/license maintenance bump",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.18.1",
+      description:
+        "No globalArguments changes — search pages past Redmine's 100-result cap and takes offset, titlesOnly, allWords, openIssuesOnly and types; search_results gains optional offset, truncated, nextOffset and error fields",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -907,6 +972,18 @@ export const model = {
         })),
         totalCount: z.number(),
         query: z.string(),
+        offset: z.number().optional().describe(
+          "Offset of the first returned result within totalCount",
+        ),
+        truncated: z.boolean().optional().describe(
+          "True when more matches exist past the returned results",
+        ),
+        nextOffset: z.number().optional().describe(
+          "Offset to pass to continue a truncated search",
+        ),
+        error: z.string().optional().describe(
+          "Why paging stopped early; results hold the pages fetched before it",
+        ),
         fetchedAt: z.string(),
         durationMs: z.number().optional().describe(
           "Method execution duration in milliseconds",
@@ -1146,7 +1223,7 @@ export const model = {
         const rawMemberships = await redmineApiPaginated<RawMembership>(
           host,
           apiKey,
-          `/projects/${encodeURIComponent(project)}/memberships.json`,
+          `/projects/${projectSegment(project)}/memberships.json`,
           "memberships",
           undefined,
           undefined,
@@ -1816,7 +1893,7 @@ export const model = {
           host,
           apiKey,
           "GET",
-          `/projects/${encodeURIComponent(project)}/versions.json`,
+          `/projects/${projectSegment(project)}/versions.json`,
           undefined,
           username,
         );
@@ -2075,7 +2152,8 @@ export const model = {
     },
 
     search: {
-      description: "Search across issues, projects, and wiki pages",
+      description:
+        "Search across issues, projects, and wiki pages. Pages through Redmine's 100-per-request cap with offset until limit results are collected; truncated says whether more matches remain.",
       arguments: z.object({
         query: z.string().min(1, "query must not be empty").describe(
           "Search query",
@@ -2083,59 +2161,229 @@ export const model = {
         project: z.string().optional().describe(
           "Scope search to project identifier",
         ),
-        limit: z.number().optional().describe("Max results (default 25)"),
+        limit: z.number().int().min(1).max(5000).optional().describe(
+          "Max results (default 25, max 5000); fetched 100 per request",
+        ),
+        offset: z.number().int().min(0).optional().describe(
+          "Skip this many matches before collecting results (default 0)",
+        ),
+        titlesOnly: z.boolean().optional().describe(
+          "Match the query against titles only",
+        ),
+        allWords: z.boolean().optional().describe(
+          "Require every word of the query (Redmine default true); false matches any word",
+        ),
+        openIssuesOnly: z.boolean().optional().describe(
+          "Return only open issues",
+        ),
+        types: z.array(z.enum(SEARCH_TYPES)).min(1).optional().describe(
+          "Result types to search; omitted = every type Redmine searches by default. With project set, Redmine drops projects from the list, and searches every type if nothing else is left",
+        ),
       }),
       execute: async (
-        args: { query: string; project?: string; limit?: number },
+        args: {
+          query: string;
+          project?: string;
+          limit?: number;
+          offset?: number;
+        } & SearchFilters,
         context: MethodContext,
       ) => {
         const startMs = Date.now();
         const { host, apiKey, username } = context.globalArgs;
-        const params = new URLSearchParams({ q: args.query });
-        if (args.limit !== undefined) {
-          params.set("limit", String(args.limit));
+        const baseParams = new URLSearchParams({ q: args.query });
+        // Redmine treats any non-blank flag value as true ("0" included), so
+        // a false titles_only/open_issues is sent by leaving it out (their
+        // default is off), and a false all_words (default on) by an empty
+        // value, which is what Redmine's own search form sends.
+        if (args.titlesOnly === true) baseParams.set("titles_only", "1");
+        if (args.openIssuesOnly === true) baseParams.set("open_issues", "1");
+        if (args.allWords !== undefined) {
+          baseParams.set("all_words", args.allWords ? "1" : "");
+        }
+        for (const t of args.types ?? []) {
+          baseParams.set(t, "1");
         }
 
         const basePath = args.project
-          ? `/projects/${encodeURIComponent(args.project)}/search.json`
+          ? `/projects/${projectSegment(args.project)}/search.json`
           : "/search.json";
 
-        const data = await redmineApi<{
-          results: Array<{
-            id: number;
-            title: string;
-            type: string;
-            url: string;
-            description: string;
-            datetime: string;
-          }>;
-          total_count: number;
-        }>(
-          host,
-          apiKey,
-          "GET",
-          `${basePath}?${params}`,
-          undefined,
-          username,
-        );
+        type SearchResult = {
+          id: number;
+          title: string;
+          type: string;
+          url: string;
+          description: string;
+          datetime: string;
+        };
+        const cap = args.limit ?? 25;
+        const startOffset = args.offset ?? 0;
+        const results: SearchResult[] = [];
+        let totalCount = 0;
+        let offset = startOffset;
+        let pageError: string | undefined;
+        let stalled = false;
+        let previousFirstKey: string | undefined;
+        let previousTotal: number | undefined;
+        const resultKey = (r: SearchResult) => `${r.type}:${r.id}:${r.url}`;
+        const seen = new Set<string>();
+        // Position just past the last match consumed, duplicates included:
+        // where a resumed search continues.
+        let nextPosition = startOffset;
+        while (results.length < cap) {
+          const params = new URLSearchParams(baseParams);
+          params.set("offset", String(offset));
+          // Always ask for a full page and trim locally: a small final page is
+          // easily filled with repeats by a few new matches, which would look
+          // like a server that ignores offset.
+          params.set("limit", "100");
+          // null for a 204, which a search GET should never return.
+          let data: { results?: SearchResult[]; total_count?: number } | null;
+          try {
+            data = await redmineApi<{
+              results: SearchResult[];
+              total_count: number;
+            }>(
+              host,
+              apiKey,
+              "GET",
+              `${basePath}?${params}`,
+              undefined,
+              username,
+            );
+          } catch (e) {
+            // With nothing collected there is nothing to keep: fail the run.
+            // After that, a transport, server or rate-limit failure keeps the
+            // pages already fetched (a long search can run for an hour) and
+            // says where to resume.
+            if (results.length === 0) throw e;
+            // A client error (bad request, lost permission) would fail again
+            // on resume, so it fails the run too.
+            if (
+              e instanceof RedmineApiError && e.status >= 400 &&
+              e.status < 500 && e.status !== 429
+            ) {
+              throw e;
+            }
+            pageError = e instanceof Error ? e.message : String(e);
+            break;
+          }
+          // A bodyless response, or one whose results are not a list of objects, says
+          // nothing about the matches: treat it as a failed page, not as the
+          // end of the results.
+          if (
+            data === null ||
+            (data.results != null &&
+              (!Array.isArray(data.results) ||
+                data.results.some((r) => r === null || typeof r !== "object")))
+          ) {
+            const message = data === null
+              ? `Redmine returned no body for ${basePath} at offset ${offset}`
+              : `Redmine returned results that are not a list of results for ${basePath} at offset ${offset}`;
+            if (results.length === 0) throw new Error(message);
+            pageError = message;
+            break;
+          }
+          const page = data.results ?? [];
+          const total = data.total_count;
+          const reportedTotal = typeof total === "number";
+          // Redmine always sends total_count. If a proxy drops it, count what
+          // has been seen, plus one while pages come back full, so paging goes
+          // on and truncated says more may remain.
+          totalCount = typeof total === "number"
+            ? total
+            : offset + page.length + (page.length >= 100 ? 1 : 0);
+          // Redmine lists newest first, so a match added between pages shifts
+          // the rest forward one place and the next page repeats a result
+          // already collected; that repeat is dropped. (A match removed
+          // between pages shifts them back and one is skipped, which the API
+          // gives no way to detect.)
+          const pageStart = offset;
+          const before = results.length;
+          for (const [i, r] of page.entries()) {
+            if (results.length >= cap) break;
+            nextPosition = offset + i + 1;
+            const key = resultKey(r);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            results.push(r);
+          }
+          offset += page.length;
+          // A page with nothing new ends the loop rather than spinning to the
+          // cap. Repeats alone can come from new matches arriving between
+          // requests; nextPosition already points past them, so the search
+          // can resume. A stall is an empty page, or one that starts with the
+          // same result as the page before with an unchanged total (a server
+          // that ignores offset; exactly 100 new matches would also shift the
+          // first result into place, but they raise the total), while matches
+          // remain: resuming would get the same page again, so
+          // say so and offer no resume point.
+          const firstKey = page.length > 0 ? resultKey(page[0]) : undefined;
+          // Without a reported total the made-up one grows every page, so
+          // only the first result can show that offset was ignored.
+          const repeatsPrevious = firstKey !== undefined &&
+            firstKey === previousFirstKey &&
+            (!reportedTotal || totalCount === previousTotal);
+          previousFirstKey = firstKey;
+          previousTotal = totalCount;
+          if (results.length === before) {
+            if (
+              (page.length === 0 || repeatsPrevious) && pageStart < totalCount
+            ) {
+              stalled = true;
+              pageError =
+                `Redmine returned no new results at offset ${pageStart} although it reports ${totalCount} matches`;
+            }
+            break;
+          }
+          if (offset >= totalCount) break;
+        }
 
+        const truncated = pageError !== undefined ||
+          nextPosition < totalCount;
+        if (stalled) {
+          context.logger.warn(
+            "Search for '{query}' stopped after {count} results: {error}; resuming would return the same page",
+            { query: args.query, count: results.length, error: pageError },
+          );
+        } else if (pageError !== undefined) {
+          context.logger.warn(
+            "Search for '{query}' stopped after {count} results: {error}; rerun with offset {next} to continue",
+            {
+              query: args.query,
+              count: results.length,
+              error: pageError,
+              next: nextPosition,
+            },
+          );
+        }
         const handle = await context.writeResource(
           "search_results",
-          await searchDataName(args.query, args.project),
+          await searchDataName(
+            args.query,
+            args.project,
+            args,
+            args.offset,
+          ),
           {
-            results: data.results,
-            totalCount: data.total_count,
+            results,
+            totalCount,
             query: args.query,
+            offset: startOffset,
+            truncated,
+            nextOffset: truncated && !stalled ? nextPosition : undefined,
+            error: pageError,
             fetchedAt: new Date().toISOString(),
             durationMs: Date.now() - startMs,
             collectedBy: EXTENSION_NAME,
           },
         );
 
-        context.logger.info("Search for '{query}' returned {count} results", {
-          query: args.query,
-          count: data.total_count,
-        });
+        context.logger.info(
+          "Search for '{query}' returned {count} of {total} results",
+          { query: args.query, count: results.length, total: totalCount },
+        );
         return { dataHandles: [handle] };
       },
     },
@@ -2274,7 +2522,7 @@ export const model = {
           host,
           apiKey,
           "POST",
-          `/projects/${encodeURIComponent(project)}/versions.json`,
+          `/projects/${projectSegment(project)}/versions.json`,
           { version: payload },
           username,
         );
@@ -2456,7 +2704,7 @@ export const model = {
           host,
           apiKey,
           "GET",
-          `/projects/${encodeURIComponent(project)}/issue_categories.json`,
+          `/projects/${projectSegment(project)}/issue_categories.json`,
           undefined,
           username,
         );
