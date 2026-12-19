@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@webframp/hashicorp-vault"
 license: Apache-2.0
-version: "2026.11.10.1"
-description: "HashiCorp Vault secrets management via REST API (KV v1 and v2). Emits OpenTelemetry spans for get, put, and list, with one child span per request in the recursive list walk, so vault reads are visible in traces including reads during model and workflow runs where the host emits nothing. Span attributes carry the vault name, key name, and KV version only — never secret values, tokens, or error messages."
+version: "2026.12.11.1"
+description: "HashiCorp Vault secrets management via REST API (KV v1 and v2). Authenticates with a token from `vault login`, or from a Kubernetes pod by logging in with its service-account token through the kubernetes or jwt auth method, refreshing the Vault token before it expires. Emits OpenTelemetry spans for get, put, and list, with one child span per request in the recursive list walk, so vault reads are visible in traces including reads during model and workflow runs where the host emits nothing. Span attributes carry the vault name, key name, KV version, and for logins the auth method, mount, and role — never secret values, tokens, the service-account JWT, or error messages."
 repository: "https://github.com/webframp/swamp-extensions"
 vaults:
   - hashicorp.ts
@@ -18,6 +18,7 @@ labels:
   - api
   - enterprise
   - hashicorp
+  - kubernetes
   - kv
   - observability
   - opentelemetry
