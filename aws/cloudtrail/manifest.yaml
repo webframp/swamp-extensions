@@ -1,0 +1,86 @@
+manifestVersion: 1
+name: "@webframp/aws/cloudtrail"
+license: Apache-2.0
+version: "2026.12.18.1"
+description: |
+  Read-only CloudTrail event-history search for incident triage. One run
+  searches the last 90 days of management events across many regions and
+  groups the matches by calling principal and user agent, with the access
+  keys, session names, source addresses, event names and error codes seen.
+  It answers "who used this credential, from where, and which calls
+  succeeded?" and "did anything from this CIDR touch the account?"
+
+  This extension does not manage trails, event data stores or channels. For
+  CloudTrail configuration, use the official @swamp/aws/cloudtrail types.
+
+  ## Authentication
+
+  Uses the default AWS credential chain, or the `profile` global argument to
+  resolve a named shared-config profile (including SSO). A read-only role is
+  enough.
+
+  ## Required IAM Permissions
+
+  - `cloudtrail:LookupEvents`
+  - `ec2:DescribeRegions` (only with `allEnabledRegions`)
+
+  Each run also calls `sts:GetCallerIdentity`, which needs no IAM
+  permission, to record the account it searched.
+
+  ## Usage
+
+  ```bash
+  # One behavior covers every region you name
+  swamp model create @webframp/aws/cloudtrail trail-history \
+    --global-arg 'regions=["us-east-1","eu-west-3"]' \
+    --global-arg profile=my-account/ReadOnly
+
+  # Everything a possibly stolen access key did, in every enabled region
+  swamp model method run trail-history lookup_events \
+    --input attributeKey=AccessKeyId --input attributeValue=ASIAEXAMPLE \
+    --input startTime=30d --input allEnabledRegions=true \
+    --input includeEvents=true
+
+  # An instance role's sessions are named after the instance
+  swamp model method run trail-history lookup_events \
+    --input attributeKey=Username --input attributeValue=i-0123456789abcdef0 \
+    --input startTime=30d
+
+  # Failed calls from an IOC range
+  swamp model method run trail-history lookup_events \
+    --input 'sourceCidrs=["198.51.100.0/24"]' --input errorsOnly=true \
+    --input startTime=7d --input maxEventsPerRegion=20000
+  ```
+
+  ## Methods
+
+  - **lookup_events** - Search event history across regions by one lookup
+    attribute, with optional source-CIDR and errors-only filters. Writes one
+    `lookup` record with per-region coverage, grouped callers and an optional
+    time-ordered timeline.
+
+  ## Reading a zero result
+
+  `complete: true` means every region was searched to the end of the window
+  without error or truncation, and every event could be tested against the
+  client-side filters. Only a complete result with no matches proves a
+  negative, and only for management events: data events such as S3 object
+  reads are not in event history. Each record names the account and
+  profile it searched, so a negative can be tied to the account it covers.
+repository: "https://github.com/webframp/swamp-extensions"
+models:
+  - aws/cloudtrail.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - aws
+  - cloudtrail
+  - audit
+  - incident-response
+  - security
