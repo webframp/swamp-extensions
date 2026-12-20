@@ -113,6 +113,7 @@ Extensions for [swamp](https://github.com/swamp-club/swamp) providing model inte
 | [`@webframp/griptape/import-export`](griptape/import-export/) | Griptape Cloud Import/Export — import jobs and export jobs | None (uses fetch) |
 | [`@webframp/griptape/observability`](griptape/observability/) | Griptape Cloud Observability — dashboards, platform config, events, and deployments | None (uses fetch) |
 | [`@webframp/gitlab-review`](gitlab-review/) | AI-assisted GitLab merge request code review (GraphQL + REST) with a human approval gate and draft/edit/post workflow | None (uses fetch) |
+| [`@webframp/stagecraft/gitlab-tracker`](stagecraft/gitlab-tracker/) | stagecraft tracker that keeps work items as GitLab issues: status labels, comments, assignees and issue links, with every stagecraft relation rule enforced | `@webframp/gitlab`, `@swamp/stagecraft` |
 | [`@webframp/reddit/moderation`](reddit/) | Reddit moderation API wrapper — modqueue inspection, reports, mod action logs, and actions (approve, remove, ban, modmail, flair) | None (uses fetch) |
 | [`@webframp/discourse`](discourse/) | Queries Discourse forums — categories, topics, and search via the public REST API | None (uses fetch) |
 | [`@webframp/artifactory`](artifactory/) | Queries and monitors JFrog Artifactory — AQL package search, repo health checks, and service status with diff detection | None (uses fetch) |
@@ -186,6 +187,7 @@ swamp extension pull @webframp/twitch
 swamp extension pull @webframp/redmine
 swamp extension pull @webframp/github-issue-lifecycle
 swamp extension pull @webframp/gitlab-review
+swamp extension pull @webframp/stagecraft/gitlab-tracker
 swamp extension pull @webframp/reddit/moderation
 swamp extension pull @webframp/discourse
 swamp extension pull @webframp/artifactory
@@ -456,6 +458,29 @@ swamp workflow run @webframp/presentation-build \
 swamp model method run talks build --input source=talks/observe.org --input selfContained=true
 swamp data query 'model("talks") && name == "html-observe"' --select content > observe.html
 ```
+
+### stagecraft work items as GitLab issues
+
+```bash
+swamp extension pull @swamp/stagecraft
+swamp extension pull @webframp/stagecraft/gitlab-tracker
+
+swamp model create @webframp/gitlab stagecraft-gitlab
+swamp model create @webframp/stagecraft/gitlab-tracker gitlab-tickets \
+  --global-arg host=gitlab.example.org \
+  --global-arg project=adoption/requests \
+  --global-arg 'token=${{ vault.get("gitlab", "TOKEN") }}' \
+  --global-arg gitlab=stagecraft-gitlab \
+  --global-arg 'statuses=[{"name":"open","label":"status::open","state":"opened"},{"name":"closed","label":"status::closed","state":"closed"}]' \
+  --global-arg 'types={"delta":"type::delta"}'
+swamp model method run gitlab-tickets describe
+swamp model create @swamp/stagecraft/publisher gitlab-pub \
+  --global-arg tracker=gitlab-tickets \
+  --global-arg 'statuses={"open":"open","closed":"closed"}'
+```
+
+See [stagecraft/gitlab-tracker](stagecraft/gitlab-tracker/) for statuses,
+relations and the conformance run.
 
 ### fal.ai account and GPU compute audit
 
