@@ -8,7 +8,13 @@ import {
   assertRejects,
 } from "jsr:@std/assert@1.0.19";
 import { createModelTestContext } from "@swamp-club/swamp-testing";
-import { model } from "./projects.ts";
+import {
+  _internal,
+  GITLAB_REQUEST_TIMEOUT_MS,
+  GitLabTimeoutError,
+  JOB_TRACE_TIMEOUT_MS,
+  model,
+} from "./projects.ts";
 
 // =============================================================================
 // Fetch Mock
@@ -75,10 +81,12 @@ Deno.test("model has all expected methods", () => {
     "convert_work_item_type",
     "create_branch",
     "create_issue",
+    "create_issue_link",
     "create_label",
     "create_merge_request",
     "create_pipeline_schedule",
     "create_snippet",
+    "delete_issue_link",
     "delete_issue_note",
     "delete_mr_note",
     "delete_snippet",
@@ -94,6 +102,7 @@ Deno.test("model has all expected methods", () => {
     "list_branches",
     "list_commits",
     "list_issue_discussions",
+    "list_issue_links",
     "list_issue_notes",
     "list_issues",
     "list_labels",
@@ -150,6 +159,9 @@ Deno.test("model has all expected resources", () => {
     "issueAssignees",
     "issueDetail",
     "issueDiscussions",
+    "issueLink",
+    "issueLinkDeleted",
+    "issueLinks",
     "issueUnassignResult",
     "issues",
     "jobLog",
@@ -8764,13 +8776,20 @@ Deno.test("every method rejects non-integer and non-positive iids", () => {
   }
   // Fixed count on purpose: a method whose arguments stop exposing `.shape`
   // would otherwise be skipped silently. Update it when iid methods change.
-  assertEquals(checked.length, 27);
+  assertEquals(checked.length, 30);
 });
 
 Deno.test("every method rejects non-integer and non-positive numeric ids", () => {
   // Same shape as the iid test above: required fields are omitted, so the
   // check is whether the named argument itself is flagged, with 5 as control.
-  const idArgs = ["noteId", "pipelineId", "jobId", "scheduleId", "id"];
+  const idArgs = [
+    "noteId",
+    "pipelineId",
+    "jobId",
+    "scheduleId",
+    "id",
+    "issueLinkId",
+  ];
   const argIssues = (schema: any, key: string, v: unknown) =>
     schema.safeParse({ [key]: v }).error?.issues.filter((i: any) =>
       i.path[0] === key
@@ -8795,9 +8814,11 @@ Deno.test("every method rejects non-integer and non-positive numeric ids", () =>
   // or a method whose arguments stop exposing `.shape`, fails here.
   assertEquals(checked.sort(), [
     "cancel_pipeline.pipelineId",
+    "delete_issue_link.issueLinkId",
     "delete_issue_note.noteId",
     "delete_mr_note.noteId",
     "delete_snippet.id",
+    "get_issue.id",
     "get_job_log.jobId",
     "get_pipeline_jobs.pipelineId",
     "get_snippet.id",
@@ -9190,4 +9211,1164 @@ Deno.test("merge arguments convert to JSON Schema with sha documented", async ()
   const { z } = await import("npm:zod@4.6.7");
   const schema = z.toJSONSchema(model.methods.merge.arguments) as any;
   assertEquals(schema.properties.sha.type, "string");
+});
+
+// =============================================================================
+// Issue lookup by global id, note pagination, issue links (2026.12.20.1)
+// =============================================================================
+
+/** A fetch mock that answers each request from a handler and records it. */
+function mockFetchHandler(
+  handler: (
+    method: string,
+    url: URL,
+    body: any,
+  ) => { status: number; body: unknown } | undefined,
+): {
+  restore: () => void;
+  calls: Array<{ method: string; url: URL; body: any }>;
+} {
+  const original = globalThis.fetch;
+  const calls: Array<{ method: string; url: URL; body: any }> = [];
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+        ? input.toString()
+        : (input as Request).url,
+    );
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    calls.push({ method, url, body });
+    const r = handler(method, url, body) ?? { status: 404, body: "nope" };
+    return Promise.resolve(
+      new Response(JSON.stringify(r.body), {
+        status: r.status,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  };
+  return {
+    restore: () => {
+      globalThis.fetch = original;
+    },
+    calls,
+  };
+}
+
+const ISSUE_NODE = {
+  id: "gid://gitlab/Issue/4321",
+  iid: "12",
+  title: "Adopt a tool",
+  description: "Body",
+  state: "opened",
+  webUrl: "https://git.example.org/org/sub/repo/-/issues/12",
+  reference: "org/sub/repo#12",
+  labels: { nodes: [{ title: "status::open" }] },
+  assignees: { nodes: [{ username: "ada" }] },
+  createdAt: "2026-10-01T00:00:00Z",
+  updatedAt: "2026-10-02T00:00:00Z",
+};
+
+Deno.test("get_issue argument schema accepts an id instead of project and iid", () => {
+  const args = model.methods.get_issue.arguments;
+  assertEquals(args.safeParse({ id: 4321 }).success, true);
+  assertEquals(args.safeParse({ id: "gid://gitlab/Issue/4321" }).success, true);
+  assertEquals(args.safeParse({ iid: 3 }).success, false);
+  assertEquals(args.safeParse({}).success, false);
+});
+
+Deno.test("get_issue by global id queries issue(id:) and keys the resource by project and iid", async () => {
+  const cap = mockGraphqlCapture({ data: { issue: ISSUE_NODE } });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.get_issue.execute({ id: 4321 }, context as any);
+    assertEquals(cap.vars(), { id: "gid://gitlab/Issue/4321" });
+    const [written] = getWrittenResources();
+    assertEquals(written.name, "org~sub~repo-12");
+    const data = written.data as any;
+    assertEquals(data.project, "org/sub/repo");
+    assertEquals(data.iid, 12);
+    assertEquals(data.id, 4321);
+    assertEquals(data.reference, "org/sub/repo#12");
+    assertEquals(data.assignees, ["ada"]);
+  } finally {
+    cap.restore();
+  }
+});
+
+Deno.test("get_issue by global id accepts the gid form and fails clearly when missing", async () => {
+  const cap = mockGraphqlCapture({ data: { issue: null } });
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.get_issue.execute(
+          { id: "gid://gitlab/Issue/9" },
+          context as any,
+        ),
+      Error,
+      "Issue with global ID 9 not found",
+    );
+    assertEquals(cap.vars(), { id: "gid://gitlab/Issue/9" });
+    await assertRejects(
+      () =>
+        model.methods.get_issue.execute(
+          { id: "gid://gitlab/MergeRequest/9" },
+          context as any,
+        ),
+      Error,
+      "is not an issue global ID",
+    );
+  } finally {
+    cap.restore();
+  }
+});
+
+Deno.test("get_issue by project and iid reports id, reference and assignees", async () => {
+  const restore = mockGraphqlFetch({
+    data: { project: { issue: ISSUE_NODE } },
+  });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.get_issue.execute(
+      { project: "org/sub/repo", iid: 12 },
+      context as any,
+    );
+    const data = getWrittenResources()[0].data as any;
+    assertEquals([data.id, data.reference], [4321, "org/sub/repo#12"]);
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("list_issue_notes pages with the end cursor up to limit and flags system notes", async () => {
+  const note = (n: number, system = false) => ({
+    id: `gid://gitlab/Note/${n}`,
+    body: `note ${n}`,
+    system,
+    createdAt: `2026-10-0${n}T00:00:00Z`,
+    author: { username: "ada" },
+  });
+  const pages: Record<string, any> = {
+    first: {
+      nodes: [note(1), note(2, true)],
+      pageInfo: { hasNextPage: true, endCursor: "c2" },
+    },
+    c2: {
+      nodes: [note(3)],
+      pageInfo: { hasNextPage: false, endCursor: "c3" },
+    },
+  };
+  const mock = mockFetchHandler((_m, _u, body) => ({
+    status: 200,
+    body: {
+      data: {
+        project: {
+          issue: { notes: pages[body.variables.after ?? "first"] },
+        },
+      },
+    },
+  }));
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.list_issue_notes.execute(
+      { project: "org/repo", iid: 3, limit: 500 },
+      context as any,
+    );
+    const data = getWrittenResources()[0].data as any;
+    assertEquals(data.notes.map((n: any) => [n.id, n.system]), [
+      [1, false],
+      [2, true],
+      [3, false],
+    ]);
+    assertEquals(data.truncated, false);
+    assertEquals(mock.calls.map((c) => c.body.variables.after), [null, "c2"]);
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("list_issue_notes stops at limit and reports truncated", async () => {
+  const mock = mockFetchHandler((_m, _u, body) => ({
+    status: 200,
+    body: {
+      data: {
+        project: {
+          issue: {
+            notes: {
+              nodes: Array.from(
+                { length: body.variables.first },
+                (_, i) => ({
+                  id: `gid://gitlab/Note/${i + 1}`,
+                  body: "x",
+                  system: false,
+                  createdAt: "2026-10-01T00:00:00Z",
+                  author: null,
+                }),
+              ),
+              pageInfo: { hasNextPage: true, endCursor: "next" },
+            },
+          },
+        },
+      },
+    },
+  }));
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.list_issue_notes.execute(
+      { project: "org/repo", iid: 3, limit: 2 },
+      context as any,
+    );
+    const data = getWrittenResources()[0].data as any;
+    assertEquals([data.count, data.truncated], [2, true]);
+    assertEquals(mock.calls.length, 1);
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("list_issue_notes fails when the issue is not found", async () => {
+  const restore = mockGraphqlFetch({ data: { project: { issue: null } } });
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.list_issue_notes.execute(
+          { project: "org/repo", iid: 404 },
+          context as any,
+        ),
+      Error,
+      "Issue #404 not found",
+    );
+  } finally {
+    restore();
+  }
+});
+
+const LINKED = [
+  {
+    id: 900,
+    iid: 7,
+    issue_link_id: 55,
+    link_type: "is_blocked_by",
+    title: "Blocker",
+    state: "opened",
+    web_url: "https://git.example.org/org/other/-/issues/7",
+    references: { full: "org/other#7" },
+  },
+  {
+    id: 901,
+    iid: 8,
+    issue_link_id: 56,
+    link_type: "relates_to",
+    title: "No references field",
+    state: "closed",
+    web_url: "https://git.example.org/org/repo/-/issues/8",
+  },
+];
+
+Deno.test("list_issue_links maps each linked issue with its link id and type", async () => {
+  const mock = mockFetchHandler((method, url) =>
+    method === "GET" &&
+      url.pathname === "/api/v4/projects/org%2Frepo/issues/3/links"
+      ? { status: 200, body: LINKED }
+      : undefined
+  );
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.list_issue_links.execute(
+      { project: "org/repo", iid: 3 },
+      context as any,
+    );
+    const [written] = getWrittenResources();
+    assertEquals(written.specName, "issueLinks");
+    assertEquals(written.name, "org~repo-issue-3-links");
+    const data = written.data as any;
+    assertEquals(data.count, 2);
+    assertEquals(data.links[0], {
+      issueLinkId: 55,
+      linkType: "is_blocked_by",
+      id: 900,
+      iid: 7,
+      project: "org/other",
+      reference: "org/other#7",
+      title: "Blocker",
+      state: "opened",
+      webUrl: "https://git.example.org/org/other/-/issues/7",
+    });
+    // Without references, the project comes from the web URL.
+    assertEquals(
+      [data.links[1].project, data.links[1].reference],
+      ["org/repo", "org/repo#8"],
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("create_issue_link posts the target and reads the new link's id back", async () => {
+  const mock = mockFetchHandler((method, url) => {
+    if (
+      method === "POST" &&
+      url.pathname === "/api/v4/projects/org%2Frepo/issues/3/links"
+    ) {
+      return {
+        status: 201,
+        body: {
+          source_issue: { id: 300, iid: 3 },
+          target_issue: { id: 900, iid: 7 },
+          link_type: "is_blocked_by",
+        },
+      };
+    }
+    if (method === "GET") return { status: 200, body: LINKED };
+    return undefined;
+  });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.create_issue_link.execute(
+      {
+        project: "org/repo",
+        iid: 3,
+        targetProject: "org/other",
+        targetIid: 7,
+        linkType: "is_blocked_by",
+      },
+      context as any,
+    );
+    assertEquals(mock.calls[0].body, {
+      target_project_id: "org/other",
+      target_issue_iid: "7",
+      link_type: "is_blocked_by",
+    });
+    const [written] = getWrittenResources();
+    assertEquals(written.specName, "issueLink");
+    assertEquals(written.name, "org~repo-issue-3-link-55");
+    assertEquals(
+      [(written.data as any).issueLinkId, (written.data as any).linkType],
+      [55, "is_blocked_by"],
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("create_issue_link surfaces GitLab's refusal with its status", async () => {
+  const mock = mockFetchHandler((method) =>
+    method === "POST"
+      ? { status: 409, body: { message: "Issue(s) already assigned" } }
+      : undefined
+  );
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.create_issue_link.execute(
+          {
+            project: "org/repo",
+            iid: 3,
+            targetProject: "org/other",
+            targetIid: 7,
+          },
+          context as any,
+        ),
+      Error,
+      "409",
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("delete_issue_link deletes the link by id and records it", async () => {
+  const mock = mockFetchHandler((method, url) =>
+    method === "DELETE" &&
+      url.pathname === "/api/v4/projects/org%2Frepo/issues/3/links/55"
+      ? { status: 200, body: { link_type: "relates_to" } }
+      : undefined
+  );
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.delete_issue_link.execute(
+      { project: "org/repo", iid: 3, issueLinkId: 55 },
+      context as any,
+    );
+    const [written] = getWrittenResources();
+    assertEquals(written.specName, "issueLinkDeleted");
+    assertEquals((written.data as any).deleted, true);
+  } finally {
+    mock.restore();
+  }
+});
+
+// =============================================================================
+// Review fixes: EE is_blocked_by read-back, read-back failure, get_issue ids
+// =============================================================================
+
+/** Runs create_issue_link for org/repo#3 -> org/other#7 against a handler. */
+async function runCreateLink(
+  post: Record<string, unknown>,
+  get: { status: number; body: unknown },
+  linkType: "relates_to" | "blocks" | "is_blocked_by" = "is_blocked_by",
+) {
+  const mock = mockFetchHandler((method, url) => {
+    if (
+      method === "POST" &&
+      url.pathname === "/api/v4/projects/org%2Frepo/issues/3/links"
+    ) return { status: 201, body: post };
+    if (method === "GET") return get;
+    return undefined;
+  });
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: TEST_GLOBAL_ARGS,
+  });
+  try {
+    await model.methods.create_issue_link.execute(
+      {
+        project: "org/repo",
+        iid: 3,
+        targetProject: "org/other",
+        targetIid: 7,
+        linkType,
+      },
+      context as any,
+    );
+    return getWrittenResources();
+  } finally {
+    mock.restore();
+  }
+}
+
+Deno.test("create_issue_link finds an EE is_blocked_by link whose response swaps source and target", async () => {
+  // EE stores is_blocked_by as a blocks link from the target, so the
+  // response names the source issue (300) as target_issue.
+  const [written] = await runCreateLink(
+    {
+      source_issue: { id: 900, iid: 7 },
+      target_issue: { id: 300, iid: 3 },
+      link_type: "blocks",
+    },
+    { status: 200, body: LINKED },
+  );
+  assertEquals(written.name, "org~repo-issue-3-link-55");
+  assertEquals(
+    [(written.data as any).issueLinkId, (written.data as any).linkType],
+    [55, "is_blocked_by"],
+  );
+});
+
+Deno.test("create_issue_link uses the link id GitLab returns when present", async () => {
+  // GitLab 18.9+ returns id; it wins even when the issue ids would not match.
+  const [written] = await runCreateLink(
+    { id: 56, source_issue: { id: 1 }, target_issue: { id: 2 } },
+    { status: 200, body: LINKED },
+    "relates_to",
+  );
+  assertEquals((written.data as any).issueLinkId, 56);
+});
+
+Deno.test("create_issue_link falls back to project and iid when the response names no issue ids", async () => {
+  const [written] = await runCreateLink(
+    { link_type: "is_blocked_by" },
+    { status: 200, body: LINKED },
+  );
+  assertEquals((written.data as any).issueLinkId, 55);
+});
+
+Deno.test("create_issue_link says the link exists when reading it back fails", async () => {
+  await assertRejects(
+    () =>
+      runCreateLink(
+        { source_issue: { id: 300 }, target_issue: { id: 900 } },
+        { status: 502, body: { message: "bad gateway" } },
+      ),
+    Error,
+    "GitLab created the link from issue #3 in org/repo to org/other#7, but reading it back failed",
+  );
+});
+
+Deno.test("create_issue_link says the link exists when the source does not list it", async () => {
+  await assertRejects(
+    () =>
+      runCreateLink(
+        { source_issue: { id: 300 }, target_issue: { id: 12345 } },
+        { status: 200, body: LINKED },
+      ),
+    Error,
+    "GitLab created the link but issue #3 in org/repo does not list org/other#7",
+  );
+});
+
+Deno.test("list_issue_links reads a missing link type as relates_to and fails on an unknown one", async () => {
+  const handler = (links: unknown[]) =>
+    mockFetchHandler((method) =>
+      method === "GET" ? { status: 200, body: links } : undefined
+    );
+  const run = async () => {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.list_issue_links.execute(
+      { project: "org/repo", iid: 3 },
+      context as any,
+    );
+    return getWrittenResources();
+  };
+  const { link_type: _omit, ...untyped } = LINKED[0] as any;
+  let mock = handler([untyped]);
+  try {
+    const [written] = await run();
+    assertEquals((written.data as any).links[0].linkType, "relates_to");
+  } finally {
+    mock.restore();
+  }
+  mock = handler([{ ...LINKED[0], link_type: "duplicates" }]);
+  try {
+    await assertRejects(
+      run,
+      Error,
+      "link 55 has link type 'duplicates', which this model does not read",
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("get_issue rejects malformed string ids and mixed forms at the schema", () => {
+  const schema = model.methods.get_issue.arguments;
+  for (const ok of ["12", "gid://gitlab/Issue/12", "007"]) {
+    assertEquals(schema.safeParse({ id: ok }).success, true, `rejected ${ok}`);
+  }
+  for (
+    const bad of [
+      "0",
+      "000",
+      "gid://gitlab/Issue/0",
+      "-1",
+      "12abc",
+      "gid://gitlab/MergeRequest/5",
+      "gid://gitlab/Issue/1/../2",
+      "",
+    ]
+  ) {
+    assertEquals(
+      schema.safeParse({ id: bad }).success,
+      false,
+      `accepted ${bad}`,
+    );
+  }
+  assertEquals(
+    schema.safeParse({ id: 4321, project: "org/a", iid: 1 }).success,
+    false,
+  );
+  assertEquals(schema.safeParse({ id: 4321, project: "org/a" }).success, false);
+  assertEquals(schema.safeParse({ project: "org/a" }).success, false);
+  assertEquals(schema.safeParse({}).success, false);
+});
+
+Deno.test("create_issue_link rejects non-integer and non-positive target iids", () => {
+  const schema = model.methods.create_issue_link.arguments;
+  const ok = { project: "org/a", iid: 1, targetProject: "org/b", targetIid: 2 };
+  assertEquals(schema.safeParse(ok).success, true);
+  for (const bad of [0, -3, 1.5]) {
+    assertEquals(
+      schema.safeParse({ ...ok, targetIid: bad }).success,
+      false,
+      `accepted targetIid ${bad}`,
+    );
+  }
+});
+
+Deno.test("get_issue by global id fails when the issue's reference names no project", async () => {
+  const cap = mockGraphqlCapture({
+    data: { issue: { ...ISSUE_NODE, reference: "#12" } },
+  });
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () => model.methods.get_issue.execute({ id: 12 }, context as any),
+      Error,
+      "has no full reference to read its project from",
+    );
+  } finally {
+    cap.restore();
+  }
+});
+
+Deno.test("get_issue rejects a string global id beyond 2^53", () => {
+  const schema = model.methods.get_issue.arguments;
+  assertEquals(schema.safeParse({ id: "9007199254740993" }).success, false);
+  assertEquals(schema.safeParse({ id: "9007199254740991" }).success, true);
+});
+
+Deno.test("list_issue_notes reports truncated when an empty page says more exist", async () => {
+  const cap = mockGraphqlCapture({
+    data: {
+      project: {
+        issue: {
+          notes: {
+            nodes: [],
+            pageInfo: { hasNextPage: true, endCursor: "x" },
+          },
+        },
+      },
+    },
+  });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.list_issue_notes.execute(
+      { project: "org/repo", iid: 3 },
+      context as any,
+    );
+    const [written] = getWrittenResources();
+    assertEquals((written.data as any).truncated, true);
+  } finally {
+    cap.restore();
+  }
+});
+
+Deno.test("create_issue_link's fallback match ignores the target project's letter case", async () => {
+  const mock = mockFetchHandler((method) => {
+    if (method === "POST") return { status: 201, body: {} };
+    if (method === "GET") return { status: 200, body: LINKED };
+    return undefined;
+  });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.create_issue_link.execute(
+      {
+        project: "org/repo",
+        iid: 3,
+        targetProject: "Org/Other",
+        targetIid: 7,
+      },
+      context as any,
+    );
+    assertEquals((getWrittenResources()[0].data as any).issueLinkId, 55);
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("every GitLab request carries a deadline and a timeout names the request", async () => {
+  const original = globalThis.fetch;
+  const signals: unknown[] = [];
+  globalThis.fetch = ((_url: string, init?: RequestInit) => {
+    signals.push(init?.signal);
+    return Promise.reject(new DOMException("timed out", "TimeoutError"));
+  }) as typeof fetch;
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.list_issue_links.execute(
+          { project: "org/repo", iid: 3 },
+          context as any,
+        ),
+      Error,
+      `/api/v4/projects/org%2Frepo/issues/3/links: no response within ${
+        GITLAB_REQUEST_TIMEOUT_MS / 1000
+      }s`,
+    );
+    await assertRejects(
+      () =>
+        model.methods.get_issue.execute(
+          { project: "org/repo", iid: 3 },
+          context as any,
+        ),
+      Error,
+      "/api/graphql: no response within",
+    );
+    assertEquals(signals.length, 2);
+    for (const s of signals) assertEquals(s instanceof AbortSignal, true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+/** A body that delivers one chunk, then fails as a stalled read would. */
+function stallingBody(first: string): ReadableStream<Uint8Array> {
+  let sent = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (!sent) {
+        sent = true;
+        controller.enqueue(new TextEncoder().encode(first));
+      } else {
+        controller.error(new DOMException("timed out", "TimeoutError"));
+      }
+    },
+  });
+}
+
+Deno.test("a timeout while reading the body names the request, for REST and GraphQL", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = ((url: string) =>
+    Promise.resolve(
+      new Response(
+        stallingBody(String(url).includes("graphql") ? '{"da' : "["),
+        {
+          status: 200,
+        },
+      ),
+    )) as typeof fetch;
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.list_issue_links.execute(
+          { project: "org/repo", iid: 3 },
+          context as any,
+        ),
+      Error,
+      "/api/v4/projects/org%2Frepo/issues/3/links: no response within 120s",
+    );
+    const err = await assertRejects(
+      () =>
+        model.methods.get_issue.execute(
+          { project: "org/repo", iid: 3 },
+          context as any,
+        ),
+      Error,
+      "/api/graphql: no response within 120s",
+    );
+    assertEquals(err.message.includes("not valid JSON"), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("requests use the default deadline and job traces the longer one", async () => {
+  const original = globalThis.fetch;
+  const originalTimeout = AbortSignal.timeout;
+  const deadlines: number[] = [];
+  AbortSignal.timeout = (ms: number) => {
+    deadlines.push(ms);
+    return originalTimeout.call(AbortSignal, ms);
+  };
+  globalThis.fetch = (() =>
+    Promise.resolve(
+      new Response("line1\nline2\n", { status: 200 }),
+    )) as typeof fetch;
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.get_job_log.execute(
+      { project: "org/repo", jobId: 9, tailLines: 200 },
+      context as any,
+    );
+    assertEquals(deadlines, [JOB_TRACE_TIMEOUT_MS]);
+    deadlines.length = 0;
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify(LINKED), { status: 200 }),
+      )) as typeof fetch;
+    await model.methods.list_issue_links.execute(
+      { project: "org/repo", iid: 3 },
+      context as any,
+    );
+    assertEquals(deadlines, [GITLAB_REQUEST_TIMEOUT_MS]);
+  } finally {
+    globalThis.fetch = original;
+    AbortSignal.timeout = originalTimeout;
+  }
+});
+
+Deno.test("a real stalled body fails at the deadline, and a caller signal still aborts it", async () => {
+  // A local server sends headers and one chunk, then never finishes.
+  const ac = new AbortController();
+  const server = Deno.serve(
+    { port: 0, signal: ac.signal, onListen: () => {} },
+    () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode("[{"));
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+  );
+  const url = `http://localhost:${server.addr.port}/api/v4/x`;
+  try {
+    // Allocate while waiting so the original Response is eligible for GC.
+    const churn = setInterval(() => new Array(1e5).fill(0), 5);
+    try {
+      const start = Date.now();
+      // A regression hangs instead of failing, so race each read against a
+      // guard that fails the test after 5s.
+      const guarded = (p: Promise<unknown>) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const guard = new Promise((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(new Error("hung: the deadline never aborted the body")),
+            5000,
+          );
+        });
+        return Promise.race([p, guard]).finally(() => clearTimeout(timer));
+      };
+      const resp = await _internal.timedFetch(url, { timeoutMs: 300 });
+      await assertRejects(
+        () => guarded(resp.text()),
+        GitLabTimeoutError,
+        "no response within 0.3s",
+      );
+      assertEquals(Date.now() - start < 5000, true);
+      const caller = new AbortController();
+      const resp2 = await _internal.timedFetch(url, {
+        timeoutMs: 60_000,
+        signal: caller.signal,
+      });
+      setTimeout(() => caller.abort(), 100);
+      const err = await assertRejects(() => guarded(resp2.text()));
+      assertEquals((err as Error).message.startsWith("hung"), false);
+    } finally {
+      clearInterval(churn);
+    }
+  } finally {
+    ac.abort();
+    await server.finished;
+  }
+});
+
+Deno.test("get_file stops probing ref candidates when a request times out", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (() => {
+    calls++;
+    return Promise.reject(new DOMException("timed out", "TimeoutError"));
+  }) as typeof fetch;
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.get_file.execute(
+          {
+            url: "https://git.example.org/org/repo/-/blob/a/b/c/d/e/file.txt",
+          } as any,
+          context as any,
+        ),
+      GitLabTimeoutError,
+    );
+    assertEquals(calls, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("bulk methods stop at the first timeout and mark the rest not attempted", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (() => {
+    calls++;
+    return Promise.reject(new DOMException("timed out", "TimeoutError"));
+  }) as typeof fetch;
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.mark_todos_done.execute(
+      { todoIds: ["1", "2", "gid://gitlab/Todo/3"] },
+      context as any,
+    ).catch(() => {});
+    assertEquals(calls, 1);
+    const data = getWrittenResources()[0]?.data as any;
+    assertEquals(data.failed.map((f: any) => f.id), [
+      "gid://gitlab/Todo/1",
+      "gid://gitlab/Todo/2",
+      "gid://gitlab/Todo/3",
+    ]);
+    assertEquals(
+      data.failed[1].error,
+      "not attempted: an earlier request timed out",
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+/** Answers the first `okCount` GraphQL requests with `payload`, then times out. */
+function timeoutAfter(okCount: number, payload: () => unknown) {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = ((_url: string) => {
+    calls++;
+    if (calls > okCount) {
+      return Promise.reject(new DOMException("timed out", "TimeoutError"));
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ data: payload() }), { status: 200 }),
+    );
+  }) as typeof fetch;
+  return { restore: () => (globalThis.fetch = original), calls: () => calls };
+}
+
+for (
+  const [method, payload] of [
+    ["unassign_from_issues", () => ({
+      issueSetAssignees: { errors: [], issue: { assignees: { nodes: [] } } },
+    })],
+    ["unassign_from_mrs", () => ({
+      mergeRequestSetAssignees: {
+        errors: [],
+        mergeRequest: { assignees: { nodes: [] } },
+      },
+    })],
+    ["remove_mr_reviewers", () => ({
+      mergeRequestSetReviewers: {
+        errors: [],
+        mergeRequest: { reviewers: { nodes: [] } },
+      },
+    })],
+  ] as const
+) {
+  Deno.test(`${method} stops at the first timeout, duplicate ids included`, async () => {
+    const stub = timeoutAfter(1, payload);
+    try {
+      const { context, getWrittenResources } = createModelTestContext({
+        globalArgs: TEST_GLOBAL_ARGS,
+      });
+      await (model.methods as any)[method].execute(
+        { project: "org/repo", iids: [5, 5, 6, 5], username: "me" },
+        context,
+      );
+      const data = getWrittenResources()[0].data as any;
+      assertEquals(stub.calls(), 2);
+      assertEquals(data.results.map((r: any) => r.iid), [5]);
+      assertEquals(data.failed.map((f: any) => f.iid), [5, 6, 5]);
+      assertEquals(data.failed[0].error.includes("no response within"), true);
+      assertEquals(
+        data.failed.slice(1).every((f: any) =>
+          f.error === "not attempted: an earlier request timed out"
+        ),
+        true,
+      );
+    } finally {
+      stub.restore();
+    }
+  });
+}
+
+/**
+ * A pipeline 100 whose root has failed job 10 and two downstream pipelines,
+ * 200 (failed jobs 21, 22) and 300 (failed job 31). `stall` names the one
+ * request that times out; every request is recorded.
+ */
+async function runRetryWithStall(
+  stall: (method: string, path: string) => boolean,
+) {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = ((input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const method = init?.method ?? "GET";
+    const path = url.pathname.replace("/api/v4/projects/org%2Frepo", "")
+      .replace("/api/v4/projects/1", "");
+    requests.push(`${method} ${path}`);
+    const json = (body: unknown, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(body), { status }));
+    if (stall(method, path)) {
+      return Promise.reject(new DOMException("timed out", "TimeoutError"));
+    }
+    if (path === "/pipelines/100/jobs") {
+      return json([{ id: 10, status: "failed" }]);
+    }
+    if (path === "/pipelines/100/bridges") {
+      return json([
+        { status: "success", downstream_pipeline: { id: 200, project_id: 1 } },
+        { status: "success", downstream_pipeline: { id: 300, project_id: 1 } },
+      ]);
+    }
+    if (path === "/pipelines/200/jobs") {
+      return json([{ id: 21, status: "failed" }, { id: 22, status: "failed" }]);
+    }
+    if (path === "/pipelines/300/jobs") {
+      return json([{ id: 31, status: "failed" }]);
+    }
+    if (path.endsWith("/bridges")) return json([]);
+    if (path === "/pipelines/100/retry") {
+      return json({ status: "pending" }, 201);
+    }
+    const job = /^\/jobs\/(\d+)\/retry$/.exec(path);
+    if (job) return json({ id: Number(job[1]) + 1000 }, 201);
+    return json({}, 404);
+  }) as typeof fetch;
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    const error = await model.methods.retry_pipeline.execute(
+      { project: "org/repo", pipelineId: 100 },
+      context as any,
+    ).then(() => undefined, (e: Error) => e);
+    const data = getWrittenResources().find((r) => r.specName === "retryResult")
+      ?.data as any;
+    return { requests, error, data };
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+Deno.test("retry_pipeline retries nothing when a downstream read times out", async () => {
+  const { requests, error, data } = await runRetryWithStall((m, p) =>
+    m === "GET" && p === "/pipelines/200/bridges"
+  );
+  assertEquals(requests.some((r) => r.startsWith("POST")), false);
+  assertEquals(requests.includes("GET /pipelines/300/bridges"), false);
+  assertEquals(data.retriedJobIds, []);
+  assertEquals(data.status, "");
+  assertEquals(
+    data.failedRetries.includes(
+      "stopped reading downstream pipelines and retried nothing: a request timed out",
+    ),
+    true,
+  );
+  assertEquals(
+    data.failedRetries.filter((p: string) =>
+      p.endsWith("not attempted: an earlier request timed out")
+    ).length,
+    data.failedRetries.length - 2,
+  );
+  assertEquals(error instanceof Error, true);
+});
+
+Deno.test("retry_pipeline stops downstream retries when the root retry times out", async () => {
+  const { requests, data } = await runRetryWithStall((m, p) =>
+    m === "POST" && p === "/pipelines/100/retry"
+  );
+  assertEquals(requests.filter((r) => r.startsWith("POST /jobs")), []);
+  assertEquals(data.retriedJobIds, []);
+  assertEquals(
+    data.failedRetries.filter((p: string) =>
+      p.endsWith("not attempted: an earlier request timed out")
+    ).length,
+    3,
+  );
+});
+
+Deno.test("retry_pipeline stops at a job retry that times out and records the rest", async () => {
+  const { requests, data } = await runRetryWithStall((m, p) =>
+    m === "POST" && p === "/jobs/21/retry"
+  );
+  assertEquals(requests.includes("POST /pipelines/100/retry"), true);
+  assertEquals(requests.filter((r) => r.startsWith("POST /jobs")), [
+    "POST /jobs/21/retry",
+  ]);
+  assertEquals(data.status, "pending");
+  assertEquals(data.failedRetries, [
+    `job 21: GitLab POST https://git.example.org/api/v4/projects/1/jobs/21/retry: no response within 120s`,
+    "job 22: not attempted: an earlier request timed out",
+    "job 31: not attempted: an earlier request timed out",
+  ]);
+});
+
+Deno.test("create_pipeline_schedule stops setting variables after a timeout", async () => {
+  const original = globalThis.fetch;
+  let variablePosts = 0;
+  globalThis.fetch = ((input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (
+      init?.method === "POST" && url.pathname.endsWith("/pipeline_schedules")
+    ) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 42, description: "d" }), {
+          status: 201,
+        }),
+      );
+    }
+    variablePosts++;
+    return Promise.reject(new DOMException("timed out", "TimeoutError"));
+  }) as typeof fetch;
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.create_pipeline_schedule.execute(
+          {
+            project: "org/repo",
+            description: "d",
+            ref: "main",
+            cron: "0 1 * * *",
+            variables: [
+              { key: "A", value: "1" },
+              { key: "B", value: "2" },
+              { key: "C", value: "3" },
+            ],
+          } as any,
+          context as any,
+        ),
+      Error,
+      "Created pipeline schedule 42 in org/repo, but failed to set variable(s): A, B, C",
+    );
+    assertEquals(variablePosts, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("an HTTP status outside 100-599 fails clearly instead of hanging", async () => {
+  const ac = new AbortController();
+  const listener = Deno.listen({ port: 0 });
+  const port = (listener.addr as Deno.NetAddr).port;
+  (async () => {
+    for await (const conn of listener) {
+      await conn.write(
+        new TextEncoder().encode(
+          "HTTP/1.1 600 Weird\r\nContent-Length: 100\r\n\r\npartial",
+        ),
+      );
+      ac.signal.addEventListener("abort", () => conn.close());
+    }
+  })().catch(() => {});
+  try {
+    await assertRejects(
+      () =>
+        _internal.timedFetch(`http://localhost:${port}/api/v4/x`, {
+          timeoutMs: 5000,
+        }),
+      Error,
+      "invalid HTTP status 600",
+    );
+  } finally {
+    ac.abort();
+    listener.close();
+  }
 });

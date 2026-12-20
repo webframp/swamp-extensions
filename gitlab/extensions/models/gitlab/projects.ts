@@ -250,6 +250,15 @@ const IssueDetailSchema = z.object({
   labels: z.array(z.string()).describe("Labels applied to the issue"),
   createdAt: z.string().describe("Timestamp the issue was created"),
   updatedAt: z.string().describe("Timestamp the issue was last updated"),
+  id: z.number().optional().describe(
+    "Issue global ID (instance-wide, stable; absent in data written before 2026.12.20.1)",
+  ),
+  reference: z.string().optional().describe(
+    "Full issue reference, e.g. group/project#12",
+  ),
+  assignees: z.array(z.string()).optional().describe(
+    "Assignee usernames",
+  ),
   fetchedAt: z.string().optional().describe(
     "ISO 8601 timestamp when data was fetched",
   ),
@@ -268,6 +277,9 @@ const NoteSchema = z.object({
     "Note author, or null if unavailable",
   ),
   createdAt: z.string().describe("Timestamp the note was created"),
+  system: z.boolean().optional().describe(
+    "Whether GitLab generated the note (label, state and link changes); set by list_issue_notes",
+  ),
 });
 
 const NoteListSchema = z.object({
@@ -821,7 +833,10 @@ const BulkTodoResultSchema = z.object({
   failed: z.array(z.object({
     id: z.string().describe("Todo id"),
     error: z.string().describe("Why the todo could not be confirmed done"),
-  })).describe("Per-todo failures; one bad id never sinks the batch"),
+  })).describe(
+    "Per-todo failures; one bad id never sinks the batch, but a timeout " +
+      "stops it and the rest are recorded as not attempted",
+  ),
   // Total ids submitted (results.length + failed.length).
   count: z.number().describe(
     "Total ids submitted (results.length + failed.length)",
@@ -1332,6 +1347,76 @@ const SnippetDeletedSchema = z.object({
   ),
 });
 
+const IssueLinkTypeSchema = z.enum(["relates_to", "blocks", "is_blocked_by"]);
+
+const LinkedIssueSchema = z.object({
+  issueLinkId: z.number().describe(
+    "ID of the link itself (what delete_issue_link takes)",
+  ),
+  linkType: IssueLinkTypeSchema.describe(
+    "The link's type as read from this issue: relates_to, blocks (this " +
+      "issue blocks the linked one) or is_blocked_by",
+  ),
+  id: z.number().describe("Linked issue's global ID"),
+  iid: z.number().describe("Linked issue's internal ID (project-scoped)"),
+  project: z.string().describe("Linked issue's project path"),
+  reference: z.string().describe(
+    "Linked issue's full reference, e.g. group/project#12",
+  ),
+  title: z.string().describe("Linked issue's title"),
+  state: z.string().describe("Linked issue's state (opened/closed)"),
+  webUrl: z.string().describe("Linked issue's web URL"),
+});
+
+const IssueLinkListSchema = z.object({
+  project: z.string().describe("Project the issue belongs to"),
+  iid: z.number().describe("Issue internal ID (project-scoped)"),
+  links: z.array(LinkedIssueSchema).describe(
+    "Every issue linked to this one, with the link's type from this side",
+  ),
+  count: z.number().describe("Number of links returned"),
+  fetchedAt: z.string().describe("Timestamp the links were fetched"),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const IssueLinkSchema = z.object({
+  project: z.string().describe("Source issue's project path"),
+  iid: z.number().describe("Source issue's internal ID"),
+  targetProject: z.string().describe("Target issue's project path"),
+  targetIid: z.number().describe("Target issue's internal ID"),
+  issueLinkId: z.number().describe("ID of the created link"),
+  linkType: IssueLinkTypeSchema.describe(
+    "The link's type as GitLab stored it, read from the source issue " +
+      "(GitLab without blocking-issue support stores relates_to)",
+  ),
+  fetchedAt: z.string().describe("Timestamp the link was created"),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const IssueLinkDeletedSchema = z.object({
+  project: z.string().describe("Issue's project path"),
+  iid: z.number().describe("Issue internal ID the link was removed through"),
+  issueLinkId: z.number().describe("ID of the removed link"),
+  deleted: z.boolean().describe("Always true once GitLab removed the link"),
+  fetchedAt: z.string().describe("Timestamp the link was removed"),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 // =============================================================================
 // GraphQL Client
 // =============================================================================
@@ -1352,14 +1437,106 @@ function redirectTarget(location: string | null, base: string): string {
   }
 }
 
+/** How long one GitLab request may take, response body included. */
+export const GITLAB_REQUEST_TIMEOUT_MS = 120_000;
+
+/** The deadline for a job trace, which can run to tens of megabytes. */
+export const JOB_TRACE_TIMEOUT_MS = 600_000;
+
+/** A GitLab request that missed its deadline, before or while its body was read. */
+export class GitLabTimeoutError extends Error {
+  constructor(method: string, url: string, timeoutMs: number, cause: unknown) {
+    const u = new URL(url);
+    super(
+      `GitLab ${method} ${u.origin}${u.pathname}: no response within ` +
+        `${timeoutMs / 1000}s`,
+      { cause },
+    );
+    this.name = "GitLabTimeoutError";
+  }
+}
+
+/** RequestInit plus the deadline for this request (default GITLAB_REQUEST_TIMEOUT_MS). */
+type TimedInit = RequestInit & { timeoutMs?: number };
+
+function isTimeout(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "TimeoutError";
+}
+
+/**
+ * fetch with a deadline, so a stalled GitLab cannot hold the model's lock
+ * indefinitely. The deadline covers reading the body too: the returned
+ * response's body reports a timeout as a GitLabTimeoutError, whichever reader
+ * (json, text, a stream reader) consumes it. A caller's own signal is joined
+ * with the deadline, not substituted for it.
+ */
+async function timedFetch(url: string, init: TimedInit): Promise<Response> {
+  const { timeoutMs = GITLAB_REQUEST_TIMEOUT_MS, ...rest } = init;
+  const method = rest.method ?? "GET";
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = rest.signal
+    ? AbortSignal.any([rest.signal, deadline])
+    : deadline;
+  let resp: Response;
+  try {
+    resp = await fetch(url, { ...rest, signal });
+  } catch (err) {
+    if (isTimeout(err)) {
+      throw new GitLabTimeoutError(method, url, timeoutMs, err);
+    }
+    throw err;
+  }
+  // GitLab never sends a status outside 100-599; one from a broken proxy
+  // would also be rejected by the Response constructor below.
+  if (resp.status < 100 || resp.status > 599) {
+    await resp.body?.cancel();
+    throw new Error(
+      `GitLab ${method} ${new URL(url).origin}${
+        new URL(url).pathname
+      }: invalid HTTP status ${resp.status}`,
+    );
+  }
+  if (resp.body === null || resp.status < 200) return resp;
+  const reader = resp.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        // Keep the original Response reachable: once it is collected, Deno
+        // stops aborting its body when the signal fires.
+        void resp;
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (err) {
+        controller.error(
+          isTimeout(err)
+            ? new GitLabTimeoutError(method, url, timeoutMs, err)
+            : err,
+        );
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers: resp.headers,
+  });
+}
+
+/** Internals exposed for tests only. */
+export const _internal = { timedFetch };
+
 /**
  * fetch for authenticated GitLab requests. Deno strips only Authorization on
  * a cross-origin redirect, so a followed redirect (SSO front proxy, hostile
  * or compromised instance) would forward PRIVATE-TOKEN to another origin.
  * GitLab API endpoints used here do not redirect, so a 3xx is an error.
  */
-async function apiFetch(url: string, init: RequestInit): Promise<Response> {
-  const resp = await fetch(url, { ...init, redirect: "manual" });
+async function apiFetch(url: string, init: TimedInit): Promise<Response> {
+  const resp = await timedFetch(url, { ...init, redirect: "manual" });
   if (resp.status >= 300 && resp.status < 400) {
     await resp.body?.cancel();
     throw new Error(
@@ -1395,6 +1572,7 @@ async function graphqlRequest(
   try {
     result = await resp.json();
   } catch (err) {
+    if (err instanceof GitLabTimeoutError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
       `GraphQL response from ${host} was not valid JSON: ${msg}`,
@@ -1625,25 +1803,39 @@ query pipelines($fullPath: ID!, $first: Int!) {
 }`;
 
 const ISSUE_NOTES_QUERY = `
-query issueNotes($fullPath: ID!, $iid: String!, $first: Int!) {
+query issueNotes($fullPath: ID!, $iid: String!, $first: Int!, $after: String) {
   project(fullPath: $fullPath) {
     issue(iid: $iid) {
-      notes(first: $first) {
-        nodes { id body createdAt author { username } }
-        pageInfo { hasNextPage }
+      notes(first: $first, after: $after) {
+        nodes { id body createdAt system author { username } }
+        pageInfo { hasNextPage endCursor }
       }
     }
   }
 }`;
 
+/** Most notes list_issue_notes reads; pages of 100 up to this many. */
+const ISSUE_NOTES_MAX = 1000;
+
+const ISSUE_DETAIL_FIELDS = `id iid title description state webUrl
+      reference(full: true)
+      labels { nodes { title } }
+      assignees { nodes { username } }
+      createdAt updatedAt`;
+
 const GET_ISSUE_QUERY = `
 query getIssue($fullPath: ID!, $iid: String!) {
   project(fullPath: $fullPath) {
     issue(iid: $iid) {
-      iid title description state webUrl
-      labels { nodes { title } }
-      createdAt updatedAt
+      ${ISSUE_DETAIL_FIELDS}
     }
+  }
+}`;
+
+const GET_ISSUE_BY_ID_QUERY = `
+query getIssueById($id: IssueID!) {
+  issue(id: $id) {
+    ${ISSUE_DETAIL_FIELDS}
   }
 }`;
 
@@ -1777,7 +1969,8 @@ function buildCreateIssueMutation(optional: {
 mutation createIssue(${decls.join(", ")}) {
   createIssue(input: { ${inputs.join(", ")} }) {
     issue {
-      iid title description state webUrl labels { nodes { title } } createdAt updatedAt
+      id iid title description state webUrl reference(full: true)
+      labels { nodes { title } } createdAt updatedAt
       assignees { nodes { username } }
     }
     errors
@@ -2117,7 +2310,42 @@ function gqlMapIssueDetail(
     labels: node.labels?.nodes?.map((l: any) => l.title) ?? [],
     createdAt: node.createdAt ?? "",
     updatedAt: node.updatedAt ?? "",
+    ...issueIdentityFields(node),
   };
+}
+
+/** The numeric ID at the end of a GraphQL global ID (gid://gitlab/Issue/123). */
+function numericGid(gid: unknown): number | undefined {
+  if (typeof gid === "number") return gid;
+  if (typeof gid !== "string") return undefined;
+  const match = /\/(\d+)$/.exec(gid);
+  return match ? parseInt(match[1], 10) : undefined;
+}
+
+/**
+ * The optional identity fields of an issue node (global ID, full reference,
+ * assignees), each present only when the query selected it, so data from a
+ * query that did not stays as it was.
+ */
+function issueIdentityFields(
+  node: any,
+): Pick<z.infer<typeof IssueDetailSchema>, "id" | "reference" | "assignees"> {
+  const id = numericGid(node.id);
+  return {
+    ...(id === undefined ? {} : { id }),
+    ...(typeof node.reference === "string"
+      ? { reference: node.reference }
+      : {}),
+    ...(Array.isArray(node.assignees?.nodes)
+      ? { assignees: node.assignees.nodes.map((n: any) => n.username) }
+      : {}),
+  };
+}
+
+/** The project path in a full issue reference (group/sub/project#12). */
+function projectOfReference(reference: string): string | undefined {
+  const at = reference.lastIndexOf("#");
+  return at > 0 ? reference.slice(0, at) : undefined;
 }
 
 function gqlMapNote(node: any): z.infer<typeof NoteSchema> {
@@ -2131,6 +2359,7 @@ function gqlMapNote(node: any): z.infer<typeof NoteSchema> {
     body: node.body ?? "",
     author: node.author ? { username: node.author.username } : null,
     createdAt: node.createdAt ?? "",
+    ...(typeof node.system === "boolean" ? { system: node.system } : {}),
   };
 }
 
@@ -2283,9 +2512,14 @@ class GitLabClient {
   }
 
   /** GET a project endpoint returning raw text (e.g. a job trace, not JSON). */
-  async getProjectText(project: string, path: string): Promise<string> {
+  async getProjectText(
+    project: string,
+    path: string,
+    timeoutMs?: number,
+  ): Promise<string> {
     const resp = await apiFetch(`${this.projectUrl(project)}${path}`, {
       headers: this.headers(),
+      timeoutMs,
     });
     if (!resp.ok) {
       const text = await resp.text();
@@ -2356,7 +2590,7 @@ class GitLabClient {
     const url = `${this.projectUrl(project)}${path}`;
     // Diagnostic probe: report a redirect's status rather than follow it or
     // throw, and never forward the token across origins.
-    const resp = await fetch(url, {
+    const resp = await timedFetch(url, {
       method: "OPTIONS",
       headers: this.headers(),
       redirect: "manual",
@@ -2395,6 +2629,9 @@ class GitLabClient {
         `GitLab DELETE ${project}${path}: ${resp.status} ${text}`,
       );
     }
+    // Some DELETEs (issue links) answer 200 with the removed object; the
+    // body is not needed, so release it.
+    await resp.body?.cancel();
   }
 
   /**
@@ -2812,6 +3049,71 @@ function redactSecrets(text: string): string {
     );
 }
 
+/** The link types this model reads; any other type fails the read. */
+const ISSUE_LINK_TYPES = new Set(["relates_to", "blocks", "is_blocked_by"]);
+
+/** An issue global ID as a string: digits, or gid://gitlab/Issue/<digits>, above zero. */
+const ISSUE_GLOBAL_ID_PATTERN = /^(?:gid:\/\/gitlab\/Issue\/)?(0*[1-9]\d*)$/;
+
+/** The issue global ID a string names, or undefined if it names none or is beyond 2^53. */
+function issueGlobalIdOf(value: string): number | undefined {
+  const match = ISSUE_GLOBAL_ID_PATTERN.exec(value);
+  if (!match) return undefined;
+  const n = Number(match[1]);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/**
+ * An issue's links (GET /issues/:iid/links), each mapped to the linked
+ * issue and the link's id and type as read from this issue. The endpoint is
+ * not paginated. The linked issue's project comes from its full reference,
+ * or, where an older GitLab omits references, from its web URL.
+ */
+async function readIssueLinks(
+  client: GitLabClient,
+  project: string,
+  iid: number,
+): Promise<z.infer<typeof LinkedIssueSchema>[]> {
+  const raw = await client.get(project, `/issues/${iid}/links`);
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `GitLab GET ${project}/issues/${iid}/links: expected a list of linked issues`,
+    );
+  }
+  return raw.map((l: any) => {
+    const fromUrl = typeof l.web_url === "string"
+      ? /^https?:\/\/[^/]+\/(.+)\/-\/(?:issues|work_items)\/\d+/.exec(
+        l.web_url,
+      )?.[1]
+      : undefined;
+    const reference: string = typeof l.references?.full === "string"
+      ? l.references.full
+      : `${fromUrl ?? ""}#${l.iid}`;
+    const linkedProject = projectOfReference(reference) ?? fromUrl ?? "";
+    // GitLab before link types reported none; those links are relates_to.
+    // A type this model does not know fails rather than being relabelled.
+    const linkType = l.link_type ?? "relates_to";
+    if (!ISSUE_LINK_TYPES.has(linkType)) {
+      throw new Error(
+        `GitLab GET ${project}/issues/${iid}/links: link ${l.issue_link_id} ` +
+          `has link type '${linkType}', which this model does not read ` +
+          "(relates_to, blocks, is_blocked_by)",
+      );
+    }
+    return {
+      issueLinkId: l.issue_link_id,
+      linkType,
+      id: l.id,
+      iid: l.iid,
+      project: linkedProject,
+      reference,
+      title: l.title ?? "",
+      state: l.state ?? "",
+      webUrl: l.web_url ?? "",
+    };
+  });
+}
+
 // =============================================================================
 // Context Type
 // =============================================================================
@@ -2836,7 +3138,7 @@ type ModelContext = {
 /** GitLab model — read and write projects, issues, MRs, pipelines via GraphQL API (REST fallback for branches and merge accept). */
 export const model = {
   type: "@webframp/gitlab",
-  version: "2026.12.09.1",
+  version: "2026.12.20.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -3101,6 +3403,16 @@ export const model = {
         "merge accepts an optional sha that must match the source branch head; no schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.20.1",
+      description:
+        "Added list_issue_links, create_issue_link and delete_issue_link " +
+        "(new resources: issueLinks, issueLink, issueLinkDeleted); get_issue " +
+        "also finds an issue by global id; issueDetail gains optional id, " +
+        "reference and assignees; list_issue_notes paginates up to limit " +
+        "and flags system notes. No globalArguments change; additive.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   reports: ["@webframp/review-dashboard"],
 
@@ -3328,6 +3640,24 @@ export const model = {
     repositoryTree: {
       description: "Entries in a repository directory at a given ref",
       schema: RepositoryTreeSchema,
+      lifetime: "15m" as const,
+      garbageCollection: 10,
+    },
+    issueLinks: {
+      description: "Issues linked to an issue, with each link's id and type",
+      schema: IssueLinkListSchema,
+      lifetime: "15m" as const,
+      garbageCollection: 10,
+    },
+    issueLink: {
+      description: "A link created between two issues",
+      schema: IssueLinkSchema,
+      lifetime: "15m" as const,
+      garbageCollection: 10,
+    },
+    issueLinkDeleted: {
+      description: "Confirmation that a link between two issues was removed",
+      schema: IssueLinkDeletedSchema,
       lifetime: "15m" as const,
       garbageCollection: 10,
     },
@@ -3782,6 +4112,10 @@ export const model = {
               });
             }
           } catch (err) {
+            // A timeout means GitLab stopped answering, not that this
+            // candidate is wrong: probing the rest would spend a full
+            // deadline on each.
+            if (err instanceof GitLabTimeoutError) throw err;
             // A non-404 error (e.g. GitLab rejecting a malformed ref, or a
             // binary-content rejection) rules out this candidate, not every
             // remaining one — keep probing and only surface the error if
@@ -3995,40 +4329,105 @@ export const model = {
     get_issue: {
       description:
         "Get a single issue including its description body (for reading " +
-        "work-item details). Returns issue detail keyed by project and iid.",
+        "work-item details), by project + iid or by its global id. Returns " +
+        "issue detail keyed by project and iid.",
       arguments: z.object({
-        project: z.string().min(1),
-        iid: z.number().int().positive(),
-      }),
+        project: z.string().min(1).optional().describe(
+          "Project path; with iid, names the issue",
+        ),
+        iid: z.number().int().positive().optional().describe(
+          "Issue internal ID (project-scoped); with project, names the issue",
+        ),
+        id: z.union([
+          z.number().int().positive(),
+          z.string().regex(ISSUE_GLOBAL_ID_PATTERN, {
+            message: "expected a positive number or gid://gitlab/Issue/<n>",
+          }).refine((v) => issueGlobalIdOf(v) !== undefined, {
+            message: "issue global ID is too large",
+          }),
+        ]).optional().describe(
+          "Issue global ID instead of project + iid: a number or " +
+            "gid://gitlab/Issue/<n>",
+        ),
+      }).refine(
+        (a) =>
+          (a.id !== undefined && a.project === undefined &&
+            a.iid === undefined) ||
+          (a.id === undefined && a.project !== undefined &&
+            a.iid !== undefined),
+        {
+          message:
+            "Provide either id, or the project/iid pair — not both, not neither",
+        },
+      ),
       execute: async (
-        args: { project: string; iid: number },
+        args: { project?: string; iid?: number; id?: number | string },
         ctx: ModelContext,
       ) => {
         const startMs = Date.now();
         const { host, token } = ctx.globalArgs;
-        const data = await graphqlRequest(host, token, GET_ISSUE_QUERY, {
-          fullPath: args.project,
-          iid: String(args.iid),
-        });
-        const issue = data.project?.issue;
-        if (!issue) {
-          throw new Error(
-            `Issue #${args.iid} not found in ${args.project}`,
+        let issue: any;
+        let project: string;
+        if (args.id !== undefined) {
+          const numeric = typeof args.id === "number"
+            ? (Number.isSafeInteger(args.id) && args.id > 0
+              ? args.id
+              : undefined)
+            : issueGlobalIdOf(args.id);
+          if (numeric === undefined) {
+            throw new Error(
+              `get_issue: id '${args.id}' is not an issue global ID ` +
+                "(a number or gid://gitlab/Issue/<n>)",
+            );
+          }
+          const data = await graphqlRequest(
+            host,
+            token,
+            GET_ISSUE_BY_ID_QUERY,
+            {
+              id: `gid://gitlab/Issue/${numeric}`,
+            },
           );
+          issue = data.issue;
+          if (!issue) {
+            throw new Error(`Issue with global ID ${numeric} not found`);
+          }
+          const fromReference = typeof issue.reference === "string"
+            ? projectOfReference(issue.reference)
+            : undefined;
+          if (fromReference === undefined) {
+            throw new Error(
+              `get_issue: issue ${numeric} has no full reference to read its project from`,
+            );
+          }
+          project = fromReference;
+        } else {
+          project = args.project!;
+          const data = await graphqlRequest(host, token, GET_ISSUE_QUERY, {
+            fullPath: project,
+            iid: String(args.iid),
+          });
+          issue = data.project?.issue;
+          if (!issue) {
+            throw new Error(
+              `Issue #${args.iid} not found in ${project}`,
+            );
+          }
         }
+        const detail = gqlMapIssueDetail(issue, project);
         const handle = await ctx.writeResource(
           "issueDetail",
-          `${sanitizeName(args.project)}-${args.iid}`,
+          `${sanitizeName(project)}-${detail.iid}`,
           {
-            ...gqlMapIssueDetail(issue, args.project),
+            ...detail,
             durationMs: Date.now() - startMs,
             collectedBy: EXTENSION_NAME,
             fetchedAt: new Date().toISOString(),
           },
         );
         ctx.logger.info("Fetched issue #{iid} in {project}", {
-          iid: args.iid,
-          project: args.project,
+          iid: detail.iid,
+          project,
         });
         return { dataHandles: [handle] };
       },
@@ -4194,6 +4593,7 @@ export const model = {
             labels: issue.labels?.nodes?.map((l: any) => l.title) ?? [],
             createdAt: issue.createdAt ?? "",
             updatedAt: issue.updatedAt ?? "",
+            ...issueIdentityFields(issue),
             durationMs: Date.now() - startMs,
             collectedBy: EXTENSION_NAME,
             fetchedAt: new Date().toISOString(),
@@ -4292,6 +4692,11 @@ export const model = {
         // uses (REPLACE), since the REST issues API only accepts numeric
         // assignee_ids, not usernames. Same loud-failure check: GitLab silently
         // omits an unknown/unassignable username rather than erroring.
+        // The assignees the stored detail reports: the REST PUT's, unless the
+        // GraphQL set below replaces them.
+        let assigneesAfter: string[] | undefined = Array.isArray(raw.assignees)
+          ? raw.assignees.map((a: any) => a.username)
+          : undefined;
         if (args.assignees !== undefined) {
           const assignData = await graphqlRequest(
             host,
@@ -4324,6 +4729,9 @@ export const model = {
               }`,
             );
           }
+          assigneesAfter = (assignResult.issue?.assignees?.nodes ?? []).map((
+            n: any,
+          ) => n.username);
           if (args.assignees.length > 0) {
             const got = new Set(
               (assignResult.issue?.assignees?.nodes ?? []).map((n: any) =>
@@ -4355,6 +4763,13 @@ export const model = {
             labels: raw.labels ?? [],
             createdAt: raw.created_at ?? "",
             updatedAt: raw.updated_at ?? "",
+            ...(typeof raw.id === "number" ? { id: raw.id } : {}),
+            ...(typeof raw.references?.full === "string"
+              ? { reference: raw.references.full }
+              : {}),
+            ...(assigneesAfter === undefined
+              ? {}
+              : { assignees: assigneesAfter }),
             durationMs: Date.now() - startMs,
             collectedBy: EXTENSION_NAME,
             fetchedAt: new Date().toISOString(),
@@ -4831,7 +5246,8 @@ export const model = {
         "Remove an assignee (default: the authenticated user) from multiple issues " +
         "in a project, in one fan-out. Uses operationMode REMOVE, so other " +
         "assignees are preserved. Idempotent: removing a user who isn't assigned " +
-        "is a no-op. Per-issue failures are recorded and never abort the batch.",
+        "is a no-op. Per-issue failures are recorded and never abort the batch." +
+        " A timeout stops the batch; the rest are recorded as not attempted.",
       arguments: z.object({
         project: z.string().min(1),
         iids: z.array(z.number().int().positive()).min(1),
@@ -4858,7 +5274,7 @@ export const model = {
         const results: z.infer<typeof IssueUnassignResultSchema>["results"] =
           [];
         const failed: z.infer<typeof IssueUnassignResultSchema>["failed"] = [];
-        for (const iid of args.iids) {
+        for (const [index, iid] of args.iids.entries()) {
           try {
             const data = await graphqlRequest(
               host,
@@ -4909,6 +5325,17 @@ export const model = {
               iid,
               error: e instanceof Error ? e.message : String(e),
             });
+            if (e instanceof GitLabTimeoutError) {
+              // GitLab stopped answering: stop here rather than spend a full
+              // deadline on every remaining item while holding the lock.
+              for (const rest of args.iids.slice(index + 1)) {
+                failed.push({
+                  iid: rest,
+                  error: "not attempted: an earlier request timed out",
+                });
+              }
+              break;
+            }
           }
         }
 
@@ -5036,25 +5463,56 @@ export const model = {
     },
 
     list_issue_notes: {
-      description: "List comments on an issue",
+      description:
+        "List comments on an issue, oldest first, including GitLab's system " +
+        "notes (flagged system: true). Reads pages of 100 up to limit.",
       arguments: z.object({
         project: z.string().min(1),
         iid: z.number().int().positive(),
+        limit: z.number().int().min(1).max(ISSUE_NOTES_MAX).default(50)
+          .describe(
+            `Most notes to read (1-${ISSUE_NOTES_MAX}); truncated says whether more exist`,
+          ),
       }),
       execute: async (
-        args: { project: string; iid: number },
+        args: { project: string; iid: number; limit?: number },
         ctx: ModelContext,
       ) => {
         const startMs = Date.now();
         const { host, token } = ctx.globalArgs;
-        const data = await graphqlRequest(host, token, ISSUE_NOTES_QUERY, {
-          fullPath: args.project,
-          iid: String(args.iid),
-          first: 50,
-        });
-        const conn = data.project?.issue?.notes;
-        const notes = (conn?.nodes ?? []).map(gqlMapNote);
-        const truncated = conn?.pageInfo?.hasNextPage ?? false;
+        const limit = args.limit ?? 50;
+        const notes: z.infer<typeof NoteSchema>[] = [];
+        let after: string | null = null;
+        let truncated = false;
+        // Bounded: at most ceil(ISSUE_NOTES_MAX / 100) pages.
+        while (notes.length < limit) {
+          const data: any = await graphqlRequest(
+            host,
+            token,
+            ISSUE_NOTES_QUERY,
+            {
+              fullPath: args.project,
+              iid: String(args.iid),
+              first: Math.min(100, limit - notes.length),
+              after,
+            },
+          );
+          const conn: any = data.project?.issue?.notes;
+          if (!conn) {
+            throw new Error(`Issue #${args.iid} not found in ${args.project}`);
+          }
+          notes.push(...(conn.nodes ?? []).map(gqlMapNote));
+          const hasNext = conn.pageInfo?.hasNextPage ?? false;
+          const cursor = conn.pageInfo?.endCursor ?? null;
+          if (!hasNext || cursor === null || (conn.nodes ?? []).length === 0) {
+            // An empty page or a missing cursor ends the read, but if GitLab
+            // still says more exist, the result is truncated.
+            truncated = hasNext;
+            break;
+          }
+          truncated = true;
+          after = cursor;
+        }
         const handle = await ctx.writeResource(
           "notes",
           `${sanitizeName(args.project)}-issue-${args.iid}`,
@@ -5072,6 +5530,198 @@ export const model = {
         );
         ctx.logger.info("Found {count} notes on issue #{iid}", {
           count: notes.length,
+          iid: args.iid,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+
+    list_issue_links: {
+      description:
+        "List the issues linked to an issue (GitLab related/blocking issue " +
+        "links), each with the link's id and its type read from this issue: " +
+        "relates_to, blocks or is_blocked_by",
+      arguments: z.object({
+        project: z.string().min(1),
+        iid: z.number().int().positive(),
+      }),
+      execute: async (
+        args: { project: string; iid: number },
+        ctx: ModelContext,
+      ) => {
+        const startMs = Date.now();
+        const { host, token } = ctx.globalArgs;
+        const client = new GitLabClient(host, token);
+        const links = await readIssueLinks(client, args.project, args.iid);
+        const handle = await ctx.writeResource(
+          "issueLinks",
+          `${sanitizeName(args.project)}-issue-${args.iid}-links`,
+          {
+            project: args.project,
+            iid: args.iid,
+            links,
+            count: links.length,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+        ctx.logger.info("Found {count} links on issue #{iid}", {
+          count: links.length,
+          iid: args.iid,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+
+    create_issue_link: {
+      description:
+        "Link two issues (POST /issues/:iid/links). linkType is relates_to " +
+        "(default), blocks (this issue blocks the target) or is_blocked_by; " +
+        "GitLab without blocking-issue support may store relates_to, and the " +
+        "resource reports the type GitLab stored. Fails if they are already " +
+        "linked.",
+      arguments: z.object({
+        project: z.string().min(1).describe("Source issue's project path"),
+        iid: z.number().int().positive().describe("Source issue's internal ID"),
+        targetProject: z.string().min(1).describe(
+          "Target issue's project path",
+        ),
+        targetIid: z.number().int().positive().describe(
+          "Target issue's internal ID",
+        ),
+        linkType: IssueLinkTypeSchema.default("relates_to"),
+      }),
+      execute: async (
+        args: {
+          project: string;
+          iid: number;
+          targetProject: string;
+          targetIid: number;
+          linkType?: z.infer<typeof IssueLinkTypeSchema>;
+        },
+        ctx: ModelContext,
+      ) => {
+        const startMs = Date.now();
+        const { host, token } = ctx.globalArgs;
+        const client = new GitLabClient(host, token);
+        const created = await client.post(
+          args.project,
+          `/issues/${args.iid}/links`,
+          {
+            target_project_id: args.targetProject,
+            target_issue_iid: String(args.targetIid),
+            link_type: args.linkType ?? "relates_to",
+          },
+        );
+        // GitLab 18.9 and later return the link's id. Older versions do
+        // not, so the link is read back from the source issue's links. The
+        // response's source_issue and target_issue cannot be trusted to
+        // name the other issue: EE stores is_blocked_by as a blocks link with
+        // the two swapped. The source never lists itself, so whichever of
+        // the two ids appears in its links is the target.
+        const linkId = typeof created?.id === "number" ? created.id : undefined;
+        const otherIds = new Set(
+          [created?.source_issue?.id, created?.target_issue?.id].filter((
+            v: unknown,
+          ) => typeof v === "number"),
+        );
+        const target = `${args.targetProject}#${args.targetIid}`;
+        let links: z.infer<typeof LinkedIssueSchema>[];
+        try {
+          links = await readIssueLinks(client, args.project, args.iid);
+        } catch (err) {
+          throw new Error(
+            `create_issue_link: GitLab created the link from issue ` +
+              `#${args.iid} in ${args.project} to ${target}, but reading it ` +
+              `back failed: ${err instanceof Error ? err.message : err}. Run ` +
+              "list_issue_links to find its id; creating it again fails " +
+              "because they are already linked.",
+          );
+        }
+        const link = links.find((l) =>
+          linkId !== undefined
+            ? l.issueLinkId === linkId
+            : otherIds.size > 0
+            ? otherIds.has(l.id)
+            : l.iid === args.targetIid &&
+              l.project.toLowerCase() === args.targetProject.toLowerCase()
+        );
+        if (!link) {
+          throw new Error(
+            `create_issue_link: GitLab created the link but issue ` +
+              `#${args.iid} in ${args.project} does not list ${target}. Run ` +
+              "list_issue_links to check; creating it again fails because " +
+              "they are already linked.",
+          );
+        }
+        const handle = await ctx.writeResource(
+          "issueLink",
+          `${
+            sanitizeName(args.project)
+          }-issue-${args.iid}-link-${link.issueLinkId}`,
+          {
+            project: args.project,
+            iid: args.iid,
+            targetProject: args.targetProject,
+            targetIid: args.targetIid,
+            issueLinkId: link.issueLinkId,
+            linkType: link.linkType,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+        ctx.logger.info(
+          "Linked issue #{iid} {linkType} {target} (link {linkId})",
+          {
+            iid: args.iid,
+            linkType: link.linkType,
+            target: `${args.targetProject}#${args.targetIid}`,
+            linkId: link.issueLinkId,
+          },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+
+    delete_issue_link: {
+      description:
+        "Remove a link between two issues by its id (from list_issue_links), " +
+        "through either linked issue",
+      arguments: z.object({
+        project: z.string().min(1),
+        iid: z.number().int().positive(),
+        issueLinkId: z.number().int().positive(),
+      }),
+      execute: async (
+        args: { project: string; iid: number; issueLinkId: number },
+        ctx: ModelContext,
+      ) => {
+        const startMs = Date.now();
+        const { host, token } = ctx.globalArgs;
+        const client = new GitLabClient(host, token);
+        await client.del(
+          args.project,
+          `/issues/${args.iid}/links/${args.issueLinkId}`,
+        );
+        const handle = await ctx.writeResource(
+          "issueLinkDeleted",
+          `${
+            sanitizeName(args.project)
+          }-issue-${args.iid}-link-${args.issueLinkId}`,
+          {
+            project: args.project,
+            iid: args.iid,
+            issueLinkId: args.issueLinkId,
+            deleted: true,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          },
+        );
+        ctx.logger.info("Removed link {linkId} from issue #{iid}", {
+          linkId: args.issueLinkId,
           iid: args.iid,
         });
         return { dataHandles: [handle] };
@@ -5249,7 +5899,8 @@ export const model = {
         "Mark MANY todos done in one call — one sequential GraphQL request per " +
         "todo (not parallel). Bulk companion to mark_todo_done. Accepts todo " +
         "gids or numeric ids; per-todo failures are recorded and never abort " +
-        "the batch. Writes a bulkTodoResult resource.",
+        "the batch. A timeout stops the batch; the rest are recorded as not " +
+        "attempted. Writes a bulkTodoResult resource.",
       arguments: z.object({
         todoIds: z.array(z.string().min(1)).min(1).describe(
           "Todo ids (gid://gitlab/Todo/NNN or numeric)",
@@ -5260,7 +5911,7 @@ export const model = {
         const { host, token } = ctx.globalArgs;
         const results: z.infer<typeof BulkTodoResultSchema>["results"] = [];
         const failed: z.infer<typeof BulkTodoResultSchema>["failed"] = [];
-        for (const raw of args.todoIds) {
+        for (const [index, raw] of args.todoIds.entries()) {
           const id = /^\d+$/.test(raw) ? `gid://gitlab/Todo/${raw}` : raw;
           try {
             const data = await graphqlRequest(
@@ -5294,6 +5945,17 @@ export const model = {
               id,
               error: e instanceof Error ? e.message : String(e),
             });
+            if (e instanceof GitLabTimeoutError) {
+              // GitLab stopped answering: stop here rather than spend a full
+              // deadline on every remaining item while holding the lock.
+              for (const rest of args.todoIds.slice(index + 1)) {
+                failed.push({
+                  id: /^\d+$/.test(rest) ? `gid://gitlab/Todo/${rest}` : rest,
+                  error: "not attempted: an earlier request timed out",
+                });
+              }
+              break;
+            }
           }
         }
         const handle = await ctx.writeResource(
@@ -5605,6 +6267,7 @@ export const model = {
         const full = await client.getProjectText(
           args.project,
           `/jobs/${args.jobId}/trace`,
+          JOB_TRACE_TIMEOUT_MS,
         );
         // Drop a single trailing newline so it doesn't count as a blank last
         // "line" (traces normally end with \n).
@@ -5725,9 +6388,14 @@ export const model = {
         const seen = new Set<number>([args.pipelineId]);
         let rootBridgeFailed = false;
         let queue = [{ project: args.project, pipelineId: args.pipelineId }];
-        while (queue.length > 0) {
+        // Set once a request times out: GitLab has stopped answering, so
+        // the walk and the retries stop rather than spend a full deadline on
+        // every remaining request while holding the lock.
+        let stalled = false;
+        while (queue.length > 0 && !stalled) {
           const next: typeof queue = [];
           for (const current of queue) {
+            if (stalled) break;
             let data: unknown;
             try {
               const res = await client.getProjectList(
@@ -5744,6 +6412,7 @@ export const model = {
               problems.push(
                 `pipeline ${current.pipelineId}: ${(e as Error).message}`,
               );
+              if (e instanceof GitLabTimeoutError) stalled = true;
               continue;
             }
             for (const bridge of Array.isArray(data) ? data : []) {
@@ -5773,13 +6442,25 @@ export const model = {
                 }
               } catch (e) {
                 problems.push(`pipeline ${down.id}: ${(e as Error).message}`);
+                if (e instanceof GitLabTimeoutError) {
+                  stalled = true;
+                  break;
+                }
               }
             }
           }
           queue = next;
         }
+        if (stalled) {
+          problems.push(
+            "stopped reading downstream pipelines and retried nothing: a " +
+              "request timed out",
+          );
+        }
+        const stalledReading = stalled;
 
-        const retryRoot = rootJobs.length > 0 || rootBridgeFailed;
+        const retryRoot = !stalledReading &&
+          (rootJobs.length > 0 || rootBridgeFailed);
         if (
           !retryRoot && downstreamJobs.length === 0 && problems.length === 0
         ) {
@@ -5801,15 +6482,27 @@ export const model = {
             problems.push(
               `pipeline ${args.pipelineId}: ${(e as Error).message}`,
             );
+            if (e instanceof GitLabTimeoutError) stalled = true;
           }
         }
         const retriedJobIds: number[] = [];
-        for (const { project, jobId } of downstreamJobs) {
+        for (const [index, { project, jobId }] of downstreamJobs.entries()) {
+          if (stalled) {
+            // An earlier read or retry timed out: record every job left
+            // rather than send requests GitLab is not answering.
+            for (const rest of downstreamJobs.slice(index)) {
+              problems.push(
+                `job ${rest.jobId}: not attempted: an earlier request timed out`,
+              );
+            }
+            break;
+          }
           try {
             const raw = await client.post(project, `/jobs/${jobId}/retry`);
             if (typeof raw.id === "number") retriedJobIds.push(raw.id);
           } catch (e) {
             problems.push(`job ${jobId}: ${(e as Error).message}`);
+            if (e instanceof GitLabTimeoutError) stalled = true;
           }
         }
         const handle = await ctx.writeResource(
@@ -6053,7 +6746,7 @@ export const model = {
         // they have no way to find (the earlier POST's response is the
         // only place that id exists until this method returns it).
         const failedVariables: string[] = [];
-        for (const variable of args.variables) {
+        for (const [index, variable] of args.variables.entries()) {
           try {
             await client.post(
               args.project,
@@ -6067,6 +6760,14 @@ export const model = {
               { key: variable.key, id: raw.id, project: args.project, msg },
             );
             failedVariables.push(variable.key);
+            if (err instanceof GitLabTimeoutError) {
+              // GitLab stopped answering: the rest would each wait a full
+              // deadline. They are reported as failed, with the schedule id.
+              failedVariables.push(
+                ...args.variables.slice(index + 1).map((v) => v.key),
+              );
+              break;
+            }
           }
         }
         if (failedVariables.length > 0) {
@@ -6540,7 +7241,8 @@ export const model = {
         "Remove an assignee (default: the authenticated user) from multiple MRs " +
         "in a project, in one fan-out. Uses operationMode REMOVE, so other " +
         "assignees are preserved. Idempotent: removing a user who isn't assigned " +
-        "is a no-op. Per-MR failures are recorded and never abort the batch.",
+        "is a no-op. Per-MR failures are recorded and never abort the batch." +
+        " A timeout stops the batch; the rest are recorded as not attempted.",
       arguments: z.object({
         project: z.string().min(1),
         iids: z.array(z.number().int().positive()).min(1),
@@ -6566,7 +7268,7 @@ export const model = {
 
         const results: z.infer<typeof UnassignResultSchema>["results"] = [];
         const failed: z.infer<typeof UnassignResultSchema>["failed"] = [];
-        for (const iid of args.iids) {
+        for (const [index, iid] of args.iids.entries()) {
           try {
             const data = await graphqlRequest(
               host,
@@ -6617,6 +7319,17 @@ export const model = {
               iid,
               error: e instanceof Error ? e.message : String(e),
             });
+            if (e instanceof GitLabTimeoutError) {
+              // GitLab stopped answering: stop here rather than spend a full
+              // deadline on every remaining item while holding the lock.
+              for (const rest of args.iids.slice(index + 1)) {
+                failed.push({
+                  iid: rest,
+                  error: "not attempted: an earlier request timed out",
+                });
+              }
+              break;
+            }
           }
         }
 
@@ -6652,7 +7365,8 @@ export const model = {
         "Remove a reviewer (default: the authenticated user) from multiple MRs " +
         "in a project, in one fan-out. Uses operationMode REMOVE, so other " +
         "reviewers are preserved. Idempotent: removing a user who isn't a " +
-        "reviewer is a no-op. Per-MR failures are recorded and never abort the batch. " +
+        "reviewer is a no-op. Per-MR failures are recorded and never abort the batch." +
+        " A timeout stops the batch; the rest are recorded as not attempted. " +
         "Useful to clear yourself off MRs you've already reviewed.",
       arguments: z.object({
         project: z.string().min(1),
@@ -6680,7 +7394,7 @@ export const model = {
         const results: z.infer<typeof RemoveReviewerResultSchema>["results"] =
           [];
         const failed: z.infer<typeof RemoveReviewerResultSchema>["failed"] = [];
-        for (const iid of args.iids) {
+        for (const [index, iid] of args.iids.entries()) {
           try {
             const data = await graphqlRequest(
               host,
@@ -6728,6 +7442,17 @@ export const model = {
               iid,
               error: e instanceof Error ? e.message : String(e),
             });
+            if (e instanceof GitLabTimeoutError) {
+              // GitLab stopped answering: stop here rather than spend a full
+              // deadline on every remaining item while holding the lock.
+              for (const rest of args.iids.slice(index + 1)) {
+                failed.push({
+                  iid: rest,
+                  error: "not attempted: an earlier request timed out",
+                });
+              }
+              break;
+            }
           }
         }
 
