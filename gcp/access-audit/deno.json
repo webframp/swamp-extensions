@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "strict": true
+  },
+  "tasks": {
+    "check": "deno check extensions/models/gcp/access_audit.ts extensions/reports/gcp/access_diff_report.ts",
+    "lint": "deno lint extensions/",
+    "fmt": "deno fmt extensions/",
+    "fmt:check": "deno fmt --check extensions/",
+    "test": "deno test --allow-env --allow-read --allow-net --allow-run=sleep extensions/"
+  },
+  "lint": {
+    "rules": {
+      "exclude": [
+        "no-import-prefix"
+      ]
+    }
+  },
+  "imports": {
+    "@swamp-club/swamp-testing": "jsr:@swamp-club/swamp-testing@0.20261030.68"
+  }
+}

@@ -39,6 +39,7 @@ Extensions for [swamp](https://github.com/swamp-club/swamp) providing model inte
 | [`@webframp/ai-usage`](ai-usage/) | Cross-provider AI token usage model aggregating Bedrock, Vertex AI, and Azure OpenAI usage data | `@webframp/aws/bedrock-usage`, `@webframp/gcp/vertex-usage`, `@webframp/azure/openai-usage` |
 | [`@webframp/azure/openai-usage`](azure/openai-usage/) | Monitors Azure OpenAI / AI Services token usage across subscriptions via Azure Monitor, with per-deployment breakdowns | None (uses fetch) |
 | [`@webframp/gcp/vertex-usage`](gcp/vertex-usage/) | Multi-project GCP Vertex AI token-usage monitor via Cloud Monitoring API, with per-model input/output breakdowns | None (uses fetch) |
+| [`@webframp/gcp/access-audit`](gcp/access-audit/) | Audits what a user, group or service account can do across Google Workspace and Google Cloud (groups, admin roles, IAM bindings, deny policies), diffs two principals, and grants what one lacks after approval | None (uses fetch) |
 | [`@webframp/anthropic/compliance`](anthropic/compliance/) | Syncs a Claude Enterprise account's org directory, effective runtime settings, and 6-year audit activity feed via the Compliance API | None (uses fetch) |
 | [`@webframp/anthropic/analytics`](anthropic/analytics/) | Pulls Claude Enterprise seat, adoption, and cost/usage analytics (DAU/WAU/MAU, feature adoption, token cost) via the Enterprise Analytics API | None (uses fetch) |
 | [`@webframp/anthropic/admin`](anthropic/admin/) | Manages Claude Enterprise members through the Admin API: reads members, custom roles, and RBAC groups, adds members to groups, and switches members between the User and Custom roles with dry runs, coverage guards, and rollback records | None (uses fetch) |
@@ -143,6 +144,7 @@ Extensions for [swamp](https://github.com/swamp-club/swamp) providing model inte
 | [`@webframp/aws/drift-state`](aws/drift-state/) | Drift-detection workflow — composes baseline/drift state from other AWS model data into timelines and velocity trends | `@webframp/aws/adopt`, `@webframp/aws/inventory` |
 | [`@webframp/aws/securityhub-findings`](aws/securityhub-findings/) | Security Hub findings triage workflow — queries findings across an AWS Organization and generates a triage report | None |
 | [`@webframp/ai-usage`](ai-usage/) | Cross-provider AI usage workflow — runs Bedrock, Vertex AI, and Azure OpenAI usage models in parallel, then generates a unified report, gracefully handling unconfigured providers | `@webframp/aws/bedrock-usage`, `@webframp/gcp/vertex-usage`, `@webframp/azure/openai-usage` |
+| [`@webframp/gcp/access-audit`](gcp/access-audit/) | GCP access workflows — audit one principal, compare two, or preview, approve, grant and verify what a new principal lacks | None |
 | [`@webframp/redmine-kanban`](redmine-kanban/) | Kanban flow-metrics and sprint-summary reports plus a scaffold-story workflow, built on top of `@webframp/redmine` | `@webframp/redmine` |
 | [`@webframp/twitch`](twitch/) | Twitch cross-channel moderation audit — gathers chatters, bans, and mod events across channels, then generates a report highlighting ban overlap and suspicious users | None (uses fetch) |
 | [`@webframp/bench-datastore`](bench-datastore/) | Datastore benchmarking harness — two workflow-based scenarios (throughput breadth and write-stress depth) exercising any datastore backend under sustained load without lock contention | None |
@@ -327,6 +329,7 @@ swamp extension pull @webframp/griptape/observability
 
 # GCP extensions
 swamp extension pull @webframp/gcp/vertex-usage
+swamp extension pull @webframp/gcp/access-audit
 
 # Azure extensions
 swamp extension pull @webframp/azure/openai-usage

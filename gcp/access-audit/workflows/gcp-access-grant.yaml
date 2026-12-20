@@ -1,0 +1,306 @@
+id: c2595929-4511-44e8-a264-179d481102cc
+name: "@webframp/gcp-access-grant"
+description: >-
+  Give a candidate principal the access a reference principal has. Audits both,
+  writes the diff, shows what apply_diff would grant (a dry run), waits for
+  approval, applies exactly the diff that was previewed (it refuses one that
+  changed while waiting), then audits the candidate again and compares once more
+  so the last diff shows what is still missing. Grants are additive: nothing is
+  removed, and anything already in place is left alone. Runs against an
+  @webframp/gcp/access-audit instance named `gcp-access`. The candidate's
+  Workspace account must already exist. Workspace role grants need the
+  rolemanagement scope (not .readonly) in the service account's delegation.
+tags: {}
+inputs:
+  properties:
+    reference:
+      type: string
+      description: Principal whose access is copied, for example your own account.
+    candidate:
+      type: string
+      description: Principal that receives the access.
+    scanDescendantDenies:
+      type: boolean
+      default: true
+      description: >-
+        Also read deny policies on every folder and project under org- and
+        folder-level bindings. On by default here, because without it a
+        principal with such a binding gets a partial deny result and an
+        incomplete diff, which apply refuses. Set false to skip the reads.
+    maxDescendants:
+      type: integer
+      default: 2000
+      description: >-
+        Most folders and projects below org- and folder-level bindings whose
+        deny policies the descendant scan reads. Past it the deny result is
+        partial; raise it for an organization with more.
+    allowIncomplete:
+      type: boolean
+      default: false
+      description: >-
+        Let the preview and the grants use a diff built from partial or
+        truncated collections (for example a descendant scan that hit
+        maxDescendants). The approval covers this choice: the apply step uses
+        the same value as the preview it approved.
+  required:
+    - reference
+    - candidate
+jobs:
+  - name: grant
+    description: Audit, diff, preview, approve, apply, verify.
+    steps:
+      - name: reference-resolve
+        description: Look up the principal in Workspace. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: resolve_principal
+          inputs:
+            principal: ${{ inputs.reference }}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: reference-groups
+        description: Collect transitive group memberships. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_groups
+          inputs:
+            principal: ${{ inputs.reference }}
+        dependsOn:
+          - step: reference-resolve
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: reference-workspace-roles
+        description: Collect Workspace admin roles. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_workspace_roles
+          inputs:
+            principal: ${{ inputs.reference }}
+        dependsOn:
+          - step: reference-groups
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: reference-bindings
+        description: Analyze Google Cloud IAM, role permissions and deny policies. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_bindings
+          inputs:
+            principal: ${{ inputs.reference }}
+            scanDescendantDenies: ${{ inputs.scanDescendantDenies }}
+            maxDescendants: ${{ inputs.maxDescendants }}
+        dependsOn:
+          - step: reference-workspace-roles
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-resolve
+        description: Look up the principal in Workspace. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: resolve_principal
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: reference-bindings
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-groups
+        description: Collect transitive group memberships. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_groups
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: candidate-resolve
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-workspace-roles
+        description: Collect Workspace admin roles. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_workspace_roles
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: candidate-groups
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-bindings
+        description: Analyze Google Cloud IAM, role permissions and deny policies. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_bindings
+          inputs:
+            principal: ${{ inputs.candidate }}
+            scanDescendantDenies: ${{ inputs.scanDescendantDenies }}
+            maxDescendants: ${{ inputs.maxDescendants }}
+        dependsOn:
+          - step: candidate-workspace-roles
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: diff
+        description: Write what the candidate lacks.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: diff_principals
+          inputs:
+            reference: ${{ inputs.reference }}
+            candidate: ${{ inputs.candidate }}
+        dependsOn:
+          - step: candidate-bindings
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: preview
+        description: Dry run that lists what apply_diff would grant and changes nothing. Records the diff it previewed under this run's id.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: apply_diff
+          inputs:
+            reference: ${{ inputs.reference }}
+            candidate: ${{ inputs.candidate }}
+            dryRun: true
+            approvalKey: ${{ run.id }}
+            allowIncomplete: ${{ inputs.allowIncomplete }}
+        dependsOn:
+          - step: diff
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: approve-grant
+        description: Operator reviews the preview before any write.
+        task:
+          type: manual_approval
+          prompt: >-
+            Grant ${{ inputs.candidate }} the access ${{ inputs.reference }}
+            has? Read the grant_result data from the preview step first: it
+            lists every group, Workspace role and IAM binding that would be added.
+          timeout: 3600
+        dependsOn:
+          - step: preview
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: apply
+        description: Apply the grants, refusing if the diff changed after the approved preview.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: apply_diff
+          inputs:
+            reference: ${{ inputs.reference }}
+            candidate: ${{ inputs.candidate }}
+            dryRun: false
+            approvalKey: ${{ run.id }}
+            allowIncomplete: ${{ inputs.allowIncomplete }}
+        dependsOn:
+          - step: approve-grant
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: verify-resolve
+        description: Look up the principal in Workspace. (candidate, after the grants)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: resolve_principal
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: apply
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: verify-groups
+        description: Collect transitive group memberships. (candidate, after the grants)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_groups
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: verify-resolve
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: verify-workspace-roles
+        description: Collect Workspace admin roles. (candidate, after the grants)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_workspace_roles
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: verify-groups
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: verify-bindings
+        description: Analyze Google Cloud IAM, role permissions and deny policies. (candidate, after the grants)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_bindings
+          inputs:
+            principal: ${{ inputs.candidate }}
+            scanDescendantDenies: ${{ inputs.scanDescendantDenies }}
+            maxDescendants: ${{ inputs.maxDescendants }}
+        dependsOn:
+          - step: verify-workspace-roles
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: verify-diff
+        description: Compare again; what remains is what the grants did not cover.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: diff_principals
+          inputs:
+            reference: ${{ inputs.reference }}
+            candidate: ${{ inputs.candidate }}
+        dependsOn:
+          - step: verify-bindings
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1
