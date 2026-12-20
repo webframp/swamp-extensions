@@ -3085,7 +3085,7 @@ async function readIssueLinks(
   }
   return raw.map((l: any) => {
     const fromUrl = typeof l.web_url === "string"
-      ? /^https?:\/\/[^/]+\/(.+)\/-\/(?:issues|work_items)\/\d+/.exec(
+      ? /^https?:\/\/[^/]+\/(.+?)\/-\/(?:issues|work_items)\/\d+/.exec(
         l.web_url,
       )?.[1]
       : undefined;

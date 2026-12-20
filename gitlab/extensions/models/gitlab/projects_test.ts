@@ -10433,3 +10433,33 @@ Deno.test("list_issue_links fails when a link names no project", async () => {
     mock.restore();
   }
 });
+
+Deno.test("list_issue_links takes the project from the first /-/ segment of a web URL", async () => {
+  const { references: _r, ...noRefs } = LINKED[0] as any;
+  const mock = mockFetchHandler((method) =>
+    method === "GET"
+      ? {
+        status: 200,
+        body: [{
+          ...noRefs,
+          web_url: "https://git.example.org/org/other/-/issues/7/-/issues/9",
+        }],
+      }
+      : undefined
+  );
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.list_issue_links.execute(
+      { project: "org/repo", iid: 3 },
+      context as any,
+    );
+    assertEquals(
+      (getWrittenResources()[0].data as any).links[0].project,
+      "org/other",
+    );
+  } finally {
+    mock.restore();
+  }
+});
