@@ -10372,3 +10372,26 @@ Deno.test("an HTTP status outside 100-599 fails clearly instead of hanging", asy
     listener.close();
   }
 });
+
+Deno.test("list_issue_links fails when a link names no project", async () => {
+  const { references: _r, web_url: _w, ...bare } = LINKED[0] as any;
+  const mock = mockFetchHandler((method) =>
+    method === "GET" ? { status: 200, body: [bare] } : undefined
+  );
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.list_issue_links.execute(
+          { project: "org/repo", iid: 3 },
+          context as any,
+        ),
+      Error,
+      "link 55 names no project",
+    );
+  } finally {
+    mock.restore();
+  }
+});

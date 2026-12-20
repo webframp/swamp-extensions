@@ -8,8 +8,9 @@ issues and reports the link id and the type GitLab stored (GitLab without
 blocking-issue support may store `relates_to`). It finds the new link's id on
 GitLab Premium, which stores `is_blocked_by` as a reversed `blocks` link. If
 GitLab creates the link but reading it back fails, the error says the link
-exists and points to `list_issue_links`. A link type other than these three
-fails `list_issue_links` instead of being reported as `relates_to`. New
+exists and points to `list_issue_links`. A link type other than these three,
+or a link that names no project, fails `list_issue_links` instead of being
+reported with a guessed value. New
 resources: `issueLinks`, `issueLink`, `issueLinkDeleted`.
 
 **Added:** `get_issue` also finds an issue by its global id (`id`: a positive

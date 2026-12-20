@@ -1502,7 +1502,8 @@ async function timedFetch(url: string, init: TimedInit): Promise<Response> {
     async pull(controller) {
       try {
         // Keep the original Response reachable: once it is collected, Deno
-        // stops aborting its body when the signal fires.
+        // stops aborting its body when the signal fires. The test "a real
+        // stalled body fails at the deadline" fails within 5s if this goes.
         void resp;
         const { done, value } = await reader.read();
         if (done) controller.close();
@@ -3089,7 +3090,13 @@ async function readIssueLinks(
     const reference: string = typeof l.references?.full === "string"
       ? l.references.full
       : `${fromUrl ?? ""}#${l.iid}`;
-    const linkedProject = projectOfReference(reference) ?? fromUrl ?? "";
+    const linkedProject = projectOfReference(reference) ?? fromUrl;
+    if (linkedProject === undefined) {
+      throw new Error(
+        `GitLab GET ${project}/issues/${iid}/links: link ${l.issue_link_id} ` +
+          "names no project (no full reference and no issue web URL)",
+      );
+    }
     // GitLab before link types reported none; those links are relates_to.
     // A type this model does not know fails rather than being relabelled.
     const linkType = l.link_type ?? "relates_to";
