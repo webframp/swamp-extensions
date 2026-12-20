@@ -1,0 +1,136 @@
+manifestVersion: 1
+name: "@webframp/gcp/access-audit"
+license: Apache-2.0
+version: "2026.12.20.1"
+description: |
+  Audit what one user, group or service account can do across Google Workspace
+  and Google Cloud, the two places Google splits administration between
+  admin.google.com and console.cloud.google.com. Compare two principals to see
+  what a new user needs to match an existing one.
+
+  The collect methods and `diff_principals` are read-only. `apply_diff` grants
+  what the diff found missing, as a dry run unless told otherwise, and only
+  adds access. Each source records its own status, so a denied call or a
+  truncated result is never mistaken for "no access".
+
+  ## What it collects
+
+  - **Identity** — user, group or service account, admin flags, org unit
+  - **Groups** — every Workspace group, following nested membership, for users,
+    groups and service accounts
+  - **Workspace admin roles** — direct and through groups, with each role's
+    privileges, for users, groups and service accounts (by IAM uniqueId)
+  - **Cloud IAM bindings** — across the whole organization with inheritance and
+    group expansion, via Cloud Asset `analyzeIamPolicy`
+  - **Role permissions** — the permissions in each IAM role the principal holds
+  - **Deny policies** — those at the organization, wherever access is attached
+    and on every folder and project above it, with whether each applies to the
+    principal, its groups, its domain or its Workspace customer
+
+  ## Authentication
+
+  No key file and no OAuth client are stored. Two tokens are used:
+
+  - Google Cloud calls use your own `gcloud` token (`gcloud auth
+    print-access-token`, then application-default credentials), or an
+    `accessToken` / `GCP_ACCESS_TOKEN`.
+  - Workspace calls use a short-lived domain-wide-delegation token. The model
+    asks the IAM Credentials API to sign a JWT as `serviceAccount` with your
+    token, with `sub` set to `subject`, and exchanges it at Google's token
+    endpoint.
+
+  ## Required setup
+
+  - A service account with domain-wide delegation. In admin.google.com, under
+    Security, API controls, Domain-wide delegation, authorize its client ID for
+    the Admin SDK scopes below.
+  - You hold `roles/iam.serviceAccountTokenCreator` on that service account.
+  - `subject` is a Workspace admin allowed to read users, groups and admin
+    roles.
+  - Granting needs more: `admin.directory.group.member` to join groups,
+    `admin.directory.rolemanagement` (not the readonly variant) to assign
+    admin roles, and permission to set IAM policy on the organization, folder or
+    project, held by your own account.
+  - Admin SDK scopes, `.readonly` variants by default (set `scopeVariant: full`
+    or `scopes` when the delegation lists the broad ones instead):
+    `admin.directory.user`, `admin.directory.group`,
+    `admin.directory.rolemanagement`.
+  - You can run `analyzeIamPolicy` and `searchAllResources` on the
+    organization (Cloud Asset Viewer), read and list projects and folders
+    (Browser), read a service account principal's uniqueId
+    (`iam.serviceAccounts.get`),
+    and the Cloud Asset, Cloud Resource Manager, IAM Credentials, Admin SDK and
+    IAM APIs are enabled in the quota project (the service account's project
+    unless `quotaProject` is set).
+
+  ## Usage
+
+  ```bash
+  swamp model create @webframp/gcp/access-audit gcp-access \
+    --global-arg organizationId=123456789012 \
+    --global-arg serviceAccount=workspace-admin-sdk@my-project.iam.gserviceaccount.com \
+    --global-arg subject=admin@example.org
+
+  # One principal
+  swamp workflow run @webframp/gcp-access-audit --input principal=jane@example.org
+
+  # See what a new user lacks compared with an existing one
+  swamp workflow run @webframp/gcp-access-compare \
+    --input reference=me@example.org --input candidate=new.hire@example.org
+
+  # Audit both, preview the grants, wait for approval, apply, and verify
+  swamp workflow run @webframp/gcp-access-grant \
+    --input reference=me@example.org --input candidate=new.hire@example.org
+  ```
+
+  ## Methods
+
+  - **resolve_principal** — Look up a user, group or service account
+  - **collect_groups** — Transitive group memberships
+  - **collect_workspace_roles** — Workspace admin role assignments
+  - **collect_bindings** — Cloud IAM bindings, role permissions, deny policies;
+    scanDescendantDenies also reads those below org- and folder-level bindings
+  - **diff_principals** — What a candidate lacks compared with a reference, and
+    the steps that close the gap
+  - **apply_diff** — Join the missing groups, assign the Workspace roles groups
+    do not restore, and add the IAM bindings. Dry run unless dryRun is false;
+    skips what is already in place; writes the outcome of every step. With
+    approvalKey, the real run grants only the diff its dry run previewed
+
+  ## Limits
+
+  Grants only add access; nothing is removed. Bindings on resources other than
+  organizations, folders and projects are reported as skipped. Deny policies
+  are read at the organization, where the principal has a binding, and at every
+  folder and project above each binding. Those below an organization- or
+  folder-level binding are read only with `scanDescendantDenies` (up to
+  `maxDescendants`, default 2000, after which listing stops and the result is
+  partial), which the grant workflow turns on by
+  default and the audit and compare workflows and `collect_bindings` leave
+  off; without it the deny result is partial. The
+  attachment points checked are recorded in the `deny_policies` resource.
+  Principal access boundary policies and organization policies are not read.
+repository: "https://github.com/webframp/swamp-extensions"
+models:
+  - gcp/access_audit.ts
+reports:
+  - gcp/access_diff_report.ts
+workflows:
+  - gcp-access-audit.yaml
+  - gcp-access-compare.yaml
+  - gcp-access-grant.yaml
+labels:
+  - access-management
+  - access-review
+  - gcp
+  - google-workspace
+  - iam
+  - security
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+additionalFiles:
+  - README.md
+  - LICENSE.md
