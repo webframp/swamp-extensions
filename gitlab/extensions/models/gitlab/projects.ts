@@ -3052,6 +3052,17 @@ function redactSecrets(text: string): string {
     );
 }
 
+/** A listed link's id; a link without one cannot be removed, so it fails the read. */
+function linkIdOf(l: any, project: string, iid: number): number {
+  if (typeof l.issue_link_id !== "number") {
+    throw new Error(
+      `GitLab GET ${project}/issues/${iid}/links: linked issue ` +
+        `${l.iid ?? "?"} has no link id`,
+    );
+  }
+  return l.issue_link_id;
+}
+
 /** The link types this model reads; any other type fails the read. */
 const ISSUE_LINK_TYPES = new Set(["relates_to", "blocks", "is_blocked_by"]);
 
@@ -3110,7 +3121,7 @@ async function readIssueLinks(
       );
     }
     return {
-      issueLinkId: l.issue_link_id,
+      issueLinkId: linkIdOf(l, project, iid),
       linkType,
       id: l.id,
       iid: l.iid,
@@ -5508,7 +5519,13 @@ export const model = {
           );
           const conn: any = data.project?.issue?.notes;
           if (!conn) {
-            throw new Error(`Issue #${args.iid} not found in ${args.project}`);
+            // GraphQL answers null both for something missing and for
+            // something the token cannot read, so say both.
+            throw new Error(
+              data.project
+                ? `Issue #${args.iid} not found in ${args.project}, or the token cannot read it`
+                : `Project ${args.project} not found, or the token cannot read it`,
+            );
           }
           notes.push(...(conn.nodes ?? []).map(gqlMapNote));
           const hasNext = conn.pageInfo?.hasNextPage ?? false;
@@ -5673,7 +5690,8 @@ export const model = {
           {
             project: args.project,
             iid: args.iid,
-            targetProject: args.targetProject,
+            // GitLab's own path for the target, not the caller's spelling.
+            targetProject: link.project,
             targetIid: args.targetIid,
             issueLinkId: link.issueLinkId,
             linkType: link.linkType,

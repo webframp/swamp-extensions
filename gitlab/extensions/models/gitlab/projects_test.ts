@@ -10463,3 +10463,87 @@ Deno.test("list_issue_links takes the project from the first /-/ segment of a we
     mock.restore();
   }
 });
+
+Deno.test("list_issue_notes says whether the project or the issue was missing", async () => {
+  for (
+    const [data, message] of [
+      [
+        { project: null },
+        "Project org/repo not found, or the token cannot read it",
+      ],
+      [
+        { project: { issue: null } },
+        "Issue #3 not found in org/repo, or the token cannot read it",
+      ],
+    ] as const
+  ) {
+    const cap = mockGraphqlCapture({ data });
+    try {
+      const { context } = createModelTestContext({
+        globalArgs: TEST_GLOBAL_ARGS,
+      });
+      await assertRejects(
+        () =>
+          model.methods.list_issue_notes.execute(
+            { project: "org/repo", iid: 3 },
+            context as any,
+          ),
+        Error,
+        message,
+      );
+    } finally {
+      cap.restore();
+    }
+  }
+});
+
+Deno.test("list_issue_links fails when a link has no link id", async () => {
+  const { issue_link_id: _id, ...noId } = LINKED[0] as any;
+  const mock = mockFetchHandler((method) =>
+    method === "GET" ? { status: 200, body: [noId] } : undefined
+  );
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await assertRejects(
+      () =>
+        model.methods.list_issue_links.execute(
+          { project: "org/repo", iid: 3 },
+          context as any,
+        ),
+      Error,
+      "linked issue 7 has no link id",
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+Deno.test("create_issue_link stores GitLab's path for the target project", async () => {
+  const mock = mockFetchHandler((method) => {
+    if (method === "POST") return { status: 201, body: {} };
+    if (method === "GET") return { status: 200, body: LINKED };
+    return undefined;
+  });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    await model.methods.create_issue_link.execute(
+      {
+        project: "org/repo",
+        iid: 3,
+        targetProject: "Org/Other",
+        targetIid: 7,
+      },
+      context as any,
+    );
+    assertEquals(
+      (getWrittenResources()[0].data as any).targetProject,
+      "org/other",
+    );
+  } finally {
+    mock.restore();
+  }
+});

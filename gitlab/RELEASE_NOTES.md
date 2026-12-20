@@ -25,8 +25,9 @@ and reads pages of 100 up to it, so `truncated` now means more notes exist
 beyond `limit`. Each note carries `system` (true for GitLab's own notes:
 label, state and link changes).
 
-**Changed:** `list_issue_notes` on an issue GitLab cannot find now fails with
-`Issue #<iid> not found in <project>` instead of writing an empty notes list.
+**Changed:** `list_issue_notes` on an issue or project GitLab cannot find, or the token
+cannot read, now fails and says which, instead of writing an empty notes
+list.
 
 **Changed:** Every GitLab request now has a 120-second deadline, response body
 included; `get_job_log` allows 10 minutes for a large trace. A stalled
