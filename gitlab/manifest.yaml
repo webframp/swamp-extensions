@@ -1,7 +1,7 @@
 manifestVersion: 1
 name: "@webframp/gitlab"
 license: Apache-2.0
-version: "2026.12.09.1"
+version: "2026.12.20.1"
 description: |
   Read and write GitLab data via GraphQL (REST fallback for branches and
   merge accept). Projects, merge requests, issues, releases, pipelines,
@@ -48,8 +48,9 @@ description: |
   - list_commits (REST repository/commits; optional ref + since bound)
   - get_commit (a single commit by full or abbreviated SHA: message, parents, committer, stats)
   - get_file (raw file content at a ref — a pasted blob URL, or a project/filePath/ref trio)
-  - get_issue (full description body, keyed by project + iid)
-  - list_releases, list_pipelines, list_issue_notes, list_mr_notes
+  - get_issue (full description body, keyed by project + iid, or found by global id)
+  - list_releases, list_pipelines, list_issue_notes (paginated, system notes flagged), list_mr_notes
+  - list_issue_links (linked issues, each with its link id and relates_to/blocks/is_blocked_by type)
   - list_mr_discussions (resolvable threads + resolution state + diff position)
   - list_issue_discussions (issue discussion threads; not resolvable, unlike MR discussions)
   - list_labels, list_members, list_branches
@@ -69,6 +70,7 @@ description: |
     confidential, weight; update_issue also accepts addLabels/removeLabels for
     incremental label changes alongside the wholesale `labels` replacement)
   - add_issue_note (top-level or, via discussionId, a threaded reply)
+  - create_issue_link / delete_issue_link (link two issues as relates_to, blocks or is_blocked_by; remove a link by id)
   - update_issue_note / delete_issue_note (edit or remove an issue comment by id)
   - set_issue_assignees (assign/reassign/unassign by username; CE keeps one, EE many)
   - remove_work_item_parent (GraphQL — detach a work item from its parent)
