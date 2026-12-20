@@ -185,7 +185,10 @@ things, each skipped when already in place:
 1. **Groups.** Adds the candidate to each group the reference belongs to
    directly. Groups the reference reaches through nesting follow from those. A
    dry run asks whether the candidate is already a direct member, so the
-   preview matches what the real run does.
+   preview matches what the real run does. That check (`members.get`) uses the
+   group scope the audit already has; Google accepts
+   `admin.directory.group.readonly` for it, so the preview needs no extra
+   delegation.
 2. **Workspace roles.** Assigns the admin roles that joining those groups does
    not restore, with the same scope (the whole customer, or an org unit). Each
    role, scope and org unit is assigned once, and a role Google says already

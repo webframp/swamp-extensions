@@ -43,6 +43,60 @@ function googleError(status: number, message: string): Response {
   return json({ error: { code: status, message } }, status);
 }
 
+const AUTH = "https://www.googleapis.com/auth/admin.directory.";
+
+/**
+ * The OAuth scopes the Admin SDK Directory reference accepts for each endpoint
+ * this model calls ("Authorization scopes" on each method's page). Any one of
+ * them is enough.
+ */
+const DIRECTORY_SCOPES: [string, RegExp, string[]][] = [
+  ["GET", /\/users\/[^/]+$/, ["user", "user.readonly"]],
+  ["GET", /\/groups$/, ["group", "group.readonly"]],
+  ["GET", /\/groups\/[^/]+$/, ["group", "group.readonly"]],
+  [
+    "GET",
+    /\/groups\/[^/]+\/members\/[^/]+$/,
+    ["group", "group.readonly", "group.member", "group.member.readonly"],
+  ],
+  ["POST", /\/groups\/[^/]+\/members$/, ["group", "group.member"]],
+  [
+    "GET",
+    /\/customer\/[^/]+\/roleassignments$/,
+    ["rolemanagement", "rolemanagement.readonly"],
+  ],
+  ["POST", /\/customer\/[^/]+\/roleassignments$/, ["rolemanagement"]],
+  [
+    "GET",
+    /\/customer\/[^/]+\/roles$/,
+    ["rolemanagement", "rolemanagement.readonly"],
+  ],
+];
+
+/**
+ * A 403 like Google's when a delegated token (minted by AUTH_ROUTES as
+ * "delegated:<scopes>") lacks every scope the endpoint accepts, or the
+ * endpoint is not in DIRECTORY_SCOPES; undefined when the call is allowed.
+ */
+function scopeRefusal(url: URL, init?: RequestInit): Response | undefined {
+  if (url.host !== "admin.googleapis.com") return undefined;
+  const auth = new Headers(init?.headers).get("authorization") ?? "";
+  const m = /^Bearer delegated:(.+)$/.exec(auth);
+  if (!m) return undefined;
+  const held = m[1].split(" ");
+  const method = init?.method ?? "GET";
+  const path = url.pathname.replace("/admin/directory/v1", "");
+  const rule = DIRECTORY_SCOPES.find(([verb, re]) =>
+    verb === method && re.test(path)
+  );
+  if (!rule) {
+    return googleError(403, `test router: no scope rule for ${method} ${path}`);
+  }
+  return rule[2].some((s) => held.includes(AUTH + s))
+    ? undefined
+    : googleError(403, "Request had insufficient authentication scopes.");
+}
+
 /** Routes every request through the first pattern that matches its URL. */
 function router(routes: Route[], calls: string[] = []): typeof fetch {
   return ((input: string | URL | Request, init?: RequestInit) => {
@@ -50,6 +104,8 @@ function router(routes: Route[], calls: string[] = []): typeof fetch {
     calls.push(
       `${init?.method ?? "GET"} ${url.host}${url.pathname}${url.search}`,
     );
+    const refused = scopeRefusal(url, init);
+    if (refused) return Promise.resolve(refused);
     for (const [pattern, handler] of routes) {
       if (pattern.test(url.toString())) {
         return Promise.resolve(handler(url, init));
@@ -59,13 +115,24 @@ function router(routes: Route[], calls: string[] = []): typeof fetch {
   }) as typeof fetch;
 }
 
-/** The two requests that turn the caller's token into a delegated token. */
+/**
+ * The two requests that turn the caller's token into a delegated token. The
+ * token carries the scopes it was signed for ("delegated:<scopes>"), so the
+ * router can refuse a Directory call the token's scopes do not cover.
+ */
 const AUTH_ROUTES: Route[] = [
-  [/iamcredentials\.googleapis\.com/, () => json({ signedJwt: "signed.jwt" })],
-  [
-    /oauth2\.googleapis\.com\/token$/,
-    () => json({ access_token: "delegated" }),
-  ],
+  [/iamcredentials\.googleapis\.com/, (_url, init) => {
+    const scope = JSON.parse(JSON.parse(String(init?.body)).payload).scope;
+    return json({ signedJwt: `jwt.${btoa(scope)}` });
+  }],
+  [/oauth2\.googleapis\.com\/token$/, (_url, init) => {
+    const assertion =
+      new URLSearchParams(String(init?.body)).get("assertion") ?? "";
+    const m = /^jwt\.(.+)$/.exec(assertion);
+    return json({
+      access_token: m ? `delegated:${atob(m[1])}` : "delegated",
+    });
+  }],
 ];
 
 function makeCtx(
@@ -3015,9 +3082,11 @@ Deno.test("delegation-token sends the token in the body and never names it in an
     checkCtx(fetchFn, "collect_groups"),
   );
   assertEquals(seen[0].url, "https://oauth2.googleapis.com/tokeninfo");
-  assertEquals(seen[0].body, "access_token=delegated");
+  const token = new URLSearchParams(seen[0].body).get("access_token")!;
+  assertStringIncludes(token, "delegated:");
   assertEquals(result.pass, false);
   assertStringIncludes(result.errors![0], "Malformed JSON");
+  assertEquals(result.errors![0].includes(token), false);
   assertEquals(result.errors![0].includes("delegated"), false);
 });
 
@@ -4218,4 +4287,158 @@ Deno.test("the workflows pass maxDescendants, and the grant workflow allowIncomp
     ) ?? []).length,
     2,
   );
+});
+
+// =============================================================================
+// PR review fixes
+// =============================================================================
+
+Deno.test("the test router refuses a Directory call the token's scopes do not cover", async () => {
+  // groups.readonly does not cover users.get.
+  const { context } = makeCtx({
+    globals: {
+      scopes: {
+        users: "https://www.googleapis.com/auth/admin.directory.group.readonly",
+      },
+    },
+    routes: [[/\/users\//, () => json(dirUser("a@example.org"))]],
+  });
+  await assertRejects(
+    () =>
+      model.methods.resolve_principal.execute(
+        { principal: "a@example.org" },
+        context,
+      ),
+    Error,
+    "insufficient authentication scopes",
+  );
+});
+
+Deno.test("a groups dry run checks membership with the default read-only group scope", async () => {
+  // members.get accepts admin.directory.group.readonly (and group,
+  // group.member, group.member.readonly); the router enforces that list.
+  const seen: string[] = [];
+  const routes = applyRoutes([]);
+  routes.unshift([
+    /\/groups\/dev%40example\.org\/members\/new%40example\.org$/,
+    (_url, init) => {
+      seen.push(new Headers(init?.headers).get("authorization") ?? "");
+      return json({ email: "new@example.org", role: "MEMBER" });
+    },
+  ]);
+  const { context, getWrittenResources } = makeCtx({
+    stored: await storedGrantDiff(),
+    routes,
+  });
+  await model.methods.apply_diff.execute(
+    { ...APPLY_ARGS, dryRun: true, include: ["groups"] },
+    context,
+  );
+  assertStringIncludes(seen[0], "admin.directory.group.readonly");
+  const items = (getWrittenResources()[0].data as Record<string, any>).items;
+  assertEquals(items.map((i: { outcome: string }) => i.outcome), [
+    "already-present",
+  ]);
+  // A token without any accepted scope is refused by members.get.
+  const refused = makeCtx({
+    globals: {
+      scopes: {
+        groups: "https://www.googleapis.com/auth/admin.directory.user.readonly",
+      },
+    },
+    stored: await storedGrantDiff(),
+    routes: applyRoutes([]),
+  });
+  await assertRejects(() =>
+    model.methods.apply_diff.execute(
+      { ...APPLY_ARGS, dryRun: true, include: ["groups"] },
+      refused.context,
+    )
+  );
+  const item = (refused.getWrittenResources()[0].data as Record<string, any>)
+    .items[0];
+  assertEquals(item.outcome, "denied");
+  assertStringIncludes(item.error, "insufficient authentication scopes");
+});
+
+Deno.test("a role grant is never sent with assignedTo null", async () => {
+  const posted: unknown[] = [];
+  const routes = applyRoutes([]);
+  routes.unshift(
+    [/\/users\/new%40example\.org/, () => {
+      const { id: _id, ...noId } = dirUser("new@example.org");
+      return json(noId);
+    }],
+    [/\/roleassignments$/, (_url, init) => {
+      posted.push(JSON.parse(String(init?.body)));
+      return json({});
+    }],
+  );
+  const { context, getWrittenResources } = makeCtx({
+    stored: await storedGrantDiff(),
+    routes,
+  });
+  await assertRejects(
+    () =>
+      model.methods.apply_diff.execute(
+        { ...APPLY_ARGS, dryRun: false, include: ["workspaceRoles"] },
+        context,
+      ),
+    Error,
+    "did not apply",
+  );
+  assertEquals(posted, []);
+  const item = (getWrittenResources()[0].data as Record<string, any>).items[0];
+  assertEquals(item.outcome, "failed");
+  assertStringIncludes(item.error, "returned no id for new@example.org");
+});
+
+Deno.test("resourceTypeOf names folders and projects too", () => {
+  assertEquals(
+    _internal.resourceTypeOf("//cloudresourcemanager.googleapis.com/folders/5"),
+    "folder",
+  );
+});
+
+Deno.test("the rate limiter survives a clock that steps backward while it waits", async () => {
+  // Window full at t=1000; the first sleep sees the clock step back 5s (an
+  // NTP resync), the next sleep moves it past the window.
+  let now = 1000;
+  const sleeps: number[] = [];
+  const limit = _internal.makeRateLimiter(1, {
+    nowFn: () => now,
+    sleepFn: (ms: number) => {
+      sleeps.push(ms);
+      now = sleeps.length === 1 ? now - 5000 : now + ms;
+      return Promise.resolve();
+    },
+  });
+  await limit();
+  await limit();
+  assertEquals(sleeps.length, 2);
+});
+
+Deno.test("the rate limiter fails loudly instead of hanging on a frozen clock", async () => {
+  const limit = _internal.makeRateLimiter(1, {
+    nowFn: () => 0,
+    sleepFn: () => Promise.resolve(),
+  });
+  await limit();
+  await assertRejects(
+    () => limit(),
+    Error,
+    "rate limiter clock did not advance",
+  );
+  // A clock that moves with the sleep lets the second call through.
+  let clock = 0;
+  const moving = _internal.makeRateLimiter(1, {
+    nowFn: () => clock,
+    sleepFn: (ms) => {
+      clock += ms;
+      return Promise.resolve();
+    },
+  });
+  await moving();
+  await moving();
+  assertEquals(clock, 60_000);
 });

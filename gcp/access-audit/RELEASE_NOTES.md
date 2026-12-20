@@ -41,7 +41,8 @@ again and bindings that landed are recorded as granted. Ancestry and
 descendant lookups run at `lookupsPerMinute`, and the descendant scan stops
 listing at `maxDescendants`. The grant workflow takes `maxDescendants` and
 `allowIncomplete` inputs. A service account's Workspace roles are partial
-without its complete groups. Errors never carry a URL query, so a token cannot reach stored
+without its complete groups. A role is never assigned when the directory
+returns no ID for the candidate. Errors never carry a URL query, so a token cannot reach stored
 output.
 
 Workspace calls use a keyless domain-wide-delegation token minted through the

@@ -578,6 +578,10 @@ function makeRateLimiter(
 ): () => Promise<void> {
   const stamps: number[] = [];
   return async () => {
+    // Sleeps in a row after which the clock read the same: a frozen clock.
+    // A clock that steps backward (an NTP or VM resync) is not frozen; the
+    // loop recomputes the wait from the new time and sleeps again.
+    let stalled = 0;
     for (;;) {
       const t = http.nowFn();
       let expired = 0;
@@ -590,6 +594,15 @@ function makeRateLimiter(
         return;
       }
       await http.sleepFn(stamps[0] + 60_000 - t);
+      // A clock that stands still while the window is full would loop here
+      // forever; say so instead.
+      stalled = http.nowFn() === t ? stalled + 1 : 0;
+      if (stalled >= 3) {
+        throw new Error(
+          "rate limiter clock did not advance while waiting for the window; " +
+            "the sleep and clock functions do not agree",
+        );
+      }
     }
   };
 }
@@ -1139,11 +1152,8 @@ function resourceTypeOf(fullName: string): string {
   const m = fullName.match(
     /^\/\/cloudresourcemanager\.googleapis\.com\/(organizations|folders|projects)\//,
   );
-  if (m) {
-    return m[1].slice(0, -1) === "organization"
-      ? "organization"
-      : m[1].slice(0, -1);
-  }
+  // organizations -> organization, folders -> folder, projects -> project.
+  if (m) return m[1].slice(0, -1);
   const host = fullName.match(/^\/\/([^/]+)\//);
   return host ? host[1] : "unknown";
 }
@@ -2264,7 +2274,11 @@ async function applyGroups(
     const group = encodeURIComponent(entry.target);
     if (dryRun) {
       // A direct member already in place is what a real run reports as
-      // already-present, so the preview checks the same thing.
+      // already-present, so the preview checks the same thing. members.get
+      // accepts admin.directory.group.readonly (the default groups scope)
+      // as well as the group.member scopes: see "Authorization scopes" at
+      // developers.google.com/workspace/admin/directory/reference/rest/v1/members/get.
+      // The test router enforces that list.
       try {
         await auth.directoryJson(
           [scopes.groups],
@@ -2368,6 +2382,19 @@ async function applyWorkspaceRoles(
     ? await serviceAccountAssignee(auth, candidate.email)
     : await resolvePrincipal(auth, g, candidate, fetchedAt);
   const customer = encodeURIComponent(g.customerId);
+  if (!resolved.directoryId) {
+    // Without an ID there is nothing to assign to: never send assignedTo null.
+    // (A service account without a uniqueId already failed in
+    // serviceAccountAssignee, so only a user or group can get here.)
+    const error =
+      `The directory returned no id for ${candidate.email}; nothing was assigned`;
+    return entries.map((e) => ({
+      ...e,
+      kind: "workspace-role" as const,
+      outcome: "failed" as const,
+      error,
+    }));
+  }
   const existing = await listAssignments(auth, g, roleScopes, resolved, {
     indirect: false,
   });
@@ -3787,6 +3814,7 @@ export const model = {
 export const _internal = {
   parsePrincipal,
   instanceName,
+  makeRateLimiter,
   resourceTypeOf,
   attachmentPointOf,
   principalIdentifiers,
