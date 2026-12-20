@@ -2313,6 +2313,10 @@ async function applyGroups(
           body: JSON.stringify({
             email: candidate.email,
             role: "MEMBER",
+            // The Member resource's type takes CUSTOMER, EXTERNAL, GROUP or
+            // USER; there is no SERVICE_ACCOUNT value, so a service account
+            // joins as USER (developers.google.com/workspace/admin/directory/
+            // reference/rest/v1/members).
             type: candidate.type === "group" ? "GROUP" : "USER",
           }),
         },
