@@ -9709,6 +9709,44 @@ Deno.test("create_issue_link says the link exists when reading it back fails", a
   );
 });
 
+Deno.test("create_issue_link keeps a read-back timeout as the error's cause", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch =
+    ((_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? Promise.resolve(
+          new Response(JSON.stringify({ source_issue: { id: 300 } }), {
+            status: 201,
+          }),
+        )
+        : Promise.reject(
+          new DOMException("timed out", "TimeoutError"),
+        )) as typeof fetch;
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: TEST_GLOBAL_ARGS,
+    });
+    const err = await assertRejects(
+      () =>
+        model.methods.create_issue_link.execute(
+          {
+            project: "org/repo",
+            iid: 3,
+            targetProject: "org/other",
+            targetIid: 7,
+            linkType: "relates_to",
+          },
+          context as any,
+        ),
+      Error,
+      "GitLab created the link",
+    );
+    assertEquals((err as Error).cause instanceof GitLabTimeoutError, true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 Deno.test("create_issue_link says the link exists when the source does not list it", async () => {
   await assertRejects(
     () =>

@@ -2717,6 +2717,8 @@ class GitLabClient {
       const text = await resp.text();
       throw new Error(`GitLab DELETE ${path}: ${resp.status} ${text}`);
     }
+    // Release the connection even when a DELETE answers with a body.
+    await resp.body?.cancel();
   }
 
   /**
@@ -5644,6 +5646,7 @@ export const model = {
               `back failed: ${err instanceof Error ? err.message : err}. Run ` +
               "list_issue_links to find its id; creating it again fails " +
               "because they are already linked.",
+            { cause: err },
           );
         }
         const link = links.find((l) =>
