@@ -1,21 +1,28 @@
-## 2026.11.10.1
+## 2026.12.23.1
 
-**Changed:** Bump @opentelemetry/api 1.9.1 → 1.10.0
+**Fixed:** A held lock always read as free. The extension read locks with
+`GET …/state/:name/lock`, a route GitLab does not have, and took the resulting
+404 to mean "not locked". This broke three things:
 
-## 2026.11.03.1
+- Stale-lock recovery never ran. A process that died holding a lock made every
+  later command fail with `Lock timeout after 30000ms` until someone unlocked
+  the state in GitLab by hand. A lock older than `staleLockThresholdMs` (60s by
+  default) is now released and taken over, as documented.
+- `swamp datastore lock status` reported no lock while one was held.
+- `swamp datastore lock release --force` returned false and released nothing.
 
-**Changed:** Bump zod 4.6.5 → 4.6.7
+**Changed:** Lock contention now reads the holder from the 409 that GitLab
+returns when `POST /lock` is refused. `lock status` and `lock release --force`
+probe with `POST /lock` under a throwaway lock ID. When the lock is free, the
+probe holds it for one round trip and releases it at once.
 
-## 2026.10.21.1
+**Changed:** `lock status` shows the GitLab username of the token that holds the
+lock, not `user@host`, because GitLab stores only the lock ID, the username and
+the creation time. Machines that share a token show the same name. Hostname
+and pid show as unknown.
 
-**Fixed:** The README configuration example put a literal personal access token
-into `.swamp.yaml`. It now stores the token with `swamp vault put gitlab TOKEN`
-and references it with `"${{ vault.get(gitlab, TOKEN) }}"`, and shows the same
-expression inside `SWAMP_DATASTORE`.
+**Changed:** The `GitLab getLockInfo` span is gone. Lock reads appear as
+`GitLab lock` and `GitLab unlock` spans.
 
-**Changed:** The `token` config field is marked sensitive and its description
-says to supply it with a `vault.get` expression.
-
-**Upgrade note:** No behavioral or schema changes. If your `.swamp.yaml` holds a
-literal token, move it into a vault and replace it with a `vault.get`
-expression.
+**Upgrade note:** No configuration or data changes. Pull the new version on
+every machine that shares the datastore so all of them recover stale locks.

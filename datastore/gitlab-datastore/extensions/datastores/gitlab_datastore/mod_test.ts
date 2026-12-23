@@ -38,6 +38,9 @@ function unwrapFromTerraformState(stateJson: string): string | null {
   return atob(resource.instances[0].attributes.data);
 }
 
+/** The GitLab username the mock reports as a lock's `Who`, as GitLab does. */
+const MOCK_GITLAB_USERNAME = "mock-user";
+
 // Mock GitLab API server for testing
 function createMockGitLabServer(): {
   server: Deno.HttpServer;
@@ -140,21 +143,34 @@ function createMockGitLabServer(): {
     if (lockMatch) {
       const stateName = decodeURIComponent(lockMatch[1]);
 
-      if (req.method === "GET") {
-        const lockInfo = locks.get(stateName);
-        if (!lockInfo) {
-          return new Response(null, { status: 404 });
-        }
-        return Response.json(lockInfo);
-      }
-
+      // GitLab has no GET /lock route: a GET falls through to the 404 below.
+      // Like GitLab, POST and DELETE answer from the stored lock (ID, Who,
+      // Created) and echo Operation/Info/Version/Path from the request,
+      // because GitLab stores nothing else.
       if (req.method === "POST") {
-        if (locks.has(stateName)) {
-          return Response.json(locks.get(stateName), { status: 409 });
+        const requested = await req.json() as Record<string, string>;
+        const echo = (held: { ID: string; Who: string; Created: string }) => ({
+          Operation: requested.Operation,
+          Info: requested.Info,
+          Version: requested.Version,
+          Path: requested.Path,
+          ID: held.ID,
+          Who: held.Who,
+          Created: held.Created,
+        });
+        const held = locks.get(stateName) as
+          | { ID: string; Who: string; Created: string }
+          | undefined;
+        if (held) {
+          return Response.json(echo(held), { status: 409 });
         }
-        const lockInfo = await req.json();
-        locks.set(stateName, lockInfo);
-        return Response.json(lockInfo, { status: 200 });
+        const taken = {
+          ID: requested.ID,
+          Who: MOCK_GITLAB_USERNAME,
+          Created: new Date().toISOString(),
+        };
+        locks.set(stateName, taken);
+        return Response.json(echo(taken), { status: 200 });
       }
 
       if (req.method === "DELETE") {
@@ -163,11 +179,9 @@ function createMockGitLabServer(): {
           | { ID: string }
           | undefined;
 
-        if (!existingLock) {
-          return new Response(null, { status: 404 });
-        }
-
-        if (existingLock.ID !== providedInfo.ID) {
+        // GitLab compares the given ID with the stored one, so an ID sent to
+        // an unlocked state is a mismatch (409), not a 404.
+        if (!existingLock || existingLock.ID !== providedInfo.ID) {
           return new Response(null, { status: 409 });
         }
 
@@ -1599,6 +1613,220 @@ Deno.test({
         true,
         `expected acquire() to give up quickly, took ${elapsed}ms`,
       );
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+// --- Lock reads go through POST /lock (GitLab has no GET /lock) ---
+
+function lockTestProvider(port: number) {
+  return datastore.createProvider({
+    projectId: "123",
+    token: "test-token",
+    baseUrl: `http://localhost:${port}`,
+  });
+}
+
+Deno.test({
+  name: "inspect of a free lock leaves no lock behind",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const lock = lockTestProvider(mock.port).createLock("/test/path");
+      assertEquals(await lock.inspect(), null);
+      // The probe took the free lock and must have released it.
+      assertEquals(mock.locks.size, 0);
+      // And a real acquire still succeeds straight after.
+      await lock.acquire();
+      await lock.release();
+      assertEquals(mock.locks.size, 0);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "inspect reports the holder GitLab stores, not the probe's echo",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const provider = lockTestProvider(mock.port);
+      const holder = provider.createLock("/test/path");
+      await holder.acquire();
+      try {
+        const held = mock.locks.get("swamp--lock--%2ftest%2fpath") as {
+          ID: string;
+          Created: string;
+        };
+        const info = await provider.createLock("/test/path").inspect();
+        assertExists(info);
+        assertEquals(info.nonce, held.ID);
+        assertEquals(info.holder, MOCK_GITLAB_USERNAME);
+        assertEquals(info.hostname, "unknown");
+        assertEquals(info.acquiredAt, held.Created);
+        // The probe must not have replaced or released the held lock.
+        assertEquals(
+          (mock.locks.get("swamp--lock--%2ftest%2fpath") as { ID: string }).ID,
+          held.ID,
+        );
+      } finally {
+        await holder.release();
+      }
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "forceRelease from another process releases a held lock",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const provider = lockTestProvider(mock.port);
+      const holder = provider.createLock("/test/path");
+      await holder.acquire();
+      const other = provider.createLock("/test/path");
+      const info = await other.inspect();
+      assertExists(info?.nonce);
+      assertEquals(await other.forceRelease(info.nonce), true);
+      assertEquals(mock.locks.size, 0);
+      assertEquals(await other.inspect(), null);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "a stale lock left by a dead process is stolen by a new acquire",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const provider = lockTestProvider(mock.port);
+      // A process takes the lock, then dies without releasing it.
+      await provider.createLock("/test/path").acquire();
+      const stateName = "swamp--lock--%2ftest%2fpath";
+      const held = mock.locks.get(stateName) as {
+        ID: string;
+        Who: string;
+        Created: string;
+      };
+      held.Created = new Date(Date.now() - 120_000).toISOString();
+
+      const next = provider.createLock("/test/path", {
+        retryIntervalMs: 50,
+        maxWaitMs: 2_000,
+        staleLockThresholdMs: 60_000,
+      });
+      await next.acquire();
+      const info = await next.inspect();
+      assertExists(info);
+      assertEquals(info.nonce === held.ID, false);
+      await next.release();
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "a held lock with an unparseable Created is never treated as stale",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const stateName = "swamp--lock--%2ftest%2fpath";
+      mock.locks.set(stateName, {
+        ID: "held-id",
+        Who: "someone",
+        Created: "not a date",
+      });
+      const lock = lockTestProvider(mock.port).createLock("/test/path", {
+        retryIntervalMs: 50,
+        maxWaitMs: 300,
+        staleLockThresholdMs: 1,
+      });
+      let message = "";
+      try {
+        await lock.acquire();
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message.includes("Lock timeout"), true);
+      assertEquals((mock.locks.get(stateName) as { ID: string }).ID, "held-id");
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "inspect fails when GitLab reports a lock without naming its ID",
+  sanitizeResources: false,
+  fn: async () => {
+    const server = Deno.serve({ port: 0, onListen() {} }, (req) => {
+      if (new URL(req.url).pathname.endsWith("/lock")) {
+        return new Response("locked", { status: 409 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    try {
+      const lock = lockTestProvider((server.addr as Deno.NetAddr).port)
+        .createLock("/test/path");
+      let message = "";
+      try {
+        await lock.inspect();
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message.includes("no lock ID"), true);
+      // forceRelease must not report success on a lock it cannot see.
+      let forceThrew = false;
+      try {
+        await lock.forceRelease("anything");
+      } catch {
+        forceThrew = true;
+      }
+      assertEquals(forceThrew, true);
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "inspect fails loudly when the probe cannot release a free lock",
+  sanitizeResources: false,
+  fn: async () => {
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      if (new URL(req.url).pathname.endsWith("/lock")) {
+        if (req.method === "POST") {
+          const body = await req.json();
+          return Response.json({ ID: body.ID, Who: "u", Created: "" });
+        }
+        // Someone else's lock now: the probe's ID no longer matches.
+        return new Response(null, { status: 409 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    try {
+      const lock = lockTestProvider((server.addr as Deno.NetAddr).port)
+        .createLock("/test/path");
+      let message = "";
+      try {
+        await lock.inspect();
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message.includes("could not release it"), true);
     } finally {
       await server.shutdown();
     }

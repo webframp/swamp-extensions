@@ -97,7 +97,7 @@ Three layers are instrumented:
 - **API calls** — every request passes through one choke point, so each round
   trip emits exactly one span (`GitLab getState`, `GitLab putState`,
   `GitLab readStateSerial`, `GitLab listStates`, `GitLab getProject`,
-  `GitLab lock`, `GitLab unlock`, `GitLab getLockInfo`, `GitLab deleteState`,
+  `GitLab lock`, `GitLab unlock`, `GitLab deleteState`,
   `GitLab healthCheck`) with `http.request.method`, `http.response.status_code`,
   `gitlab.project_id`, `gitlab.state_name`, and `server.address`.
 - **Lock** — `gitlab-datastore lock acquire` / `release` / `withLock` /
@@ -109,8 +109,8 @@ Three layers are instrumented:
 
 Non-2xx responses mark their span as an error, except where the status is normal
 control flow: a 404 from `getState` means the state does not exist, a 409 or 423
-from `lock` means another holder has it, and a 404 or 204 from `getLockInfo`
-means the state is unlocked. Retries appear as `retry` events with
+from `lock` means another holder has it, and a 404 or 409 from `unlock` means
+there was no matching lock to release. Retries appear as `retry` events with
 `retry.reason` set to `lock_contended`, `stale_lock_stolen`, or — for a `429`
 rate-limited API call — `rate_limited`. Rate-limited calls retry up to 5 times,
 honoring the `Retry-After` header when GitLab sends one and otherwise backing
@@ -128,6 +128,22 @@ Locks older than `staleLockThresholdMs` (60s default) are considered stale and
 force-released by competing processes. If your model method takes longer than 60
 seconds, the lock may be stolen without notification. The heartbeat updates
 local metadata only — it does not refresh the lock in GitLab.
+
+### Lock status shows a GitLab username, and inspecting a lock takes it briefly
+
+GitLab's Terraform state API has no route that reads a lock. The extension
+learns who holds one from `POST /lock`: GitLab refuses a held lock with 409 and
+returns the holder's lock ID, GitLab username and creation time. GitLab keeps no
+other lock details, so:
+
+- `swamp datastore lock status` reports the GitLab username of the token that
+  took the lock, not the `user@host` of the process. Every machine that shares a
+  token shows the same name. Hostname and pid show as unknown.
+- `swamp datastore lock status` and `lock release --force` probe with a
+  throwaway lock ID. When the lock is free, the probe holds it for one round
+  trip and releases it straight away; a process acquiring at that moment waits
+  one retry interval. If that release fails, the command reports the probe's
+  lock ID, and the stale-lock threshold clears it like any abandoned lock.
 
 ### Files larger than 4MB silently skipped during push
 

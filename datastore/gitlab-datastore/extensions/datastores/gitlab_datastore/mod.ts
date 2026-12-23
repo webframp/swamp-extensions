@@ -642,13 +642,20 @@ class GitLabStateClient {
   }
 
   /**
-   * Acquire lock on a state
+   * Try to acquire the lock on a state.
+   *
+   * GitLab answers both outcomes with the current lock: a 200 carries the
+   * lock just taken, a 409 the one already held. Only `ID`, `Who` and
+   * `Created` in that body describe the holder; GitLab stores nothing else,
+   * so `Info`, `Operation`, `Version` and `Path` are echoes of this request.
+   * The holder is returned on contention so callers never need a separate
+   * read — GitLab has no read-only lock route (there is no `GET /lock`).
    */
   async lock(
     stateName: string,
     lockInfo: GitLabLockInfo,
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<LockAttempt> {
     const url = `${this.baseUrl}/${encodeURIComponent(stateName)}/lock`;
     const response = await this.request("lock", url, {
       method: "POST",
@@ -660,12 +667,12 @@ class GitLabStateClient {
     }, { stateName, expected: [409, 423] });
 
     if (response.ok) {
-      return true;
+      return { acquired: true };
     }
 
     // 409 Conflict or 423 Locked means already locked
     if (response.status === 409 || response.status === 423) {
-      return false;
+      return { acquired: false, holder: parseLockHolder(response.body) };
     }
 
     throw new Error(
@@ -674,18 +681,22 @@ class GitLabStateClient {
   }
 
   /**
-   * Release lock on a state
+   * Release the lock on a state.
+   *
+   * GitLab matches on the lock ID alone. It answers 409 when the ID does not
+   * match the held lock — including when the state is not locked at all —
+   * and 404 when the state does not exist.
    */
   async unlock(
     stateName: string,
-    lockInfo: GitLabLockInfo,
+    lockId: string,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const url = `${this.baseUrl}/${encodeURIComponent(stateName)}/lock`;
     const response = await this.request("unlock", url, {
       method: "DELETE",
       headers: this.headers(),
-      body: JSON.stringify(lockInfo),
+      body: JSON.stringify({ ID: lockId }),
       signal,
       // 409 means the lock ID didn't match, 404 means there was no lock —
       // both are answers, not failures.
@@ -700,7 +711,7 @@ class GitLabStateClient {
       return false;
     }
 
-    // 404 or other success-ish status means no lock existed
+    // 404 means the state does not exist, so nothing holds its lock
     if (response.status === 404) {
       return true;
     }
@@ -711,34 +722,48 @@ class GitLabStateClient {
   }
 
   /**
-   * Get current lock info
+   * Read who holds the lock on a state, or null when it is free.
+   *
+   * GitLab's Terraform state API has no read-only lock route, so this probes
+   * with `POST /lock` under a throwaway ID. A 409 returns the holder. A 200
+   * means the lock was free and the probe now holds it, so it is released
+   * straight away. That release ignores `signal`: an abort between the two
+   * calls must not leave the probe's lock behind.
    */
-  async getLockInfo(
+  async readLockHolder(
     stateName: string,
     signal?: AbortSignal,
-  ): Promise<GitLabLockInfo | null> {
-    const url = `${this.baseUrl}/${encodeURIComponent(stateName)}/lock`;
-    const response = await this.request("getLockInfo", url, {
-      method: "GET",
-      headers: this.headers(),
-      signal,
-      // 404/204 mean the state is not locked.
-    }, { stateName, expected: [204, 404] });
+  ): Promise<GitLabLockHolder | null> {
+    const probeId = `swamp-probe-${crypto.randomUUID()}`;
+    const attempt = await this.lock(stateName, {
+      ID: probeId,
+      Operation: "swamp-lock-probe",
+      Info: "read-only probe; released immediately",
+      Who: "swamp",
+      Version: "1",
+      Created: new Date().toISOString(),
+      Path: stateName,
+    }, signal);
 
-    if (response.status === 404 || response.status === 204) {
-      return null;
+    if (!attempt.acquired) {
+      if (!attempt.holder) {
+        // Locked, but the body named no holder. Reporting "free" here would
+        // let forceRelease and stale-lock recovery act on a lock they
+        // cannot see — surface it instead.
+        throw new Error(
+          `GitLab lock probe for state "${stateName}": the state is locked but GitLab returned no lock ID`,
+        );
+      }
+      return attempt.holder;
     }
 
-    if (!response.ok) {
-      // Treating any other failure (5xx, 403, ...) as "no lock" would let
-      // acquire() and forceRelease() proceed as if the state were free when
-      // it might actually be held — surface the failure instead.
+    const released = await this.unlock(stateName, probeId);
+    if (!released) {
       throw new Error(
-        `GitLab getLockInfo failed for state "${stateName}": ${response.status} ${response.statusText}`,
+        `GitLab lock probe for state "${stateName}" took the free lock but could not release it (lock ID ${probeId})`,
       );
     }
-
-    return JSON.parse(response.body) as GitLabLockInfo;
+    return null;
   }
 
   /**
@@ -794,20 +819,57 @@ function toGitLabLockInfo(info: LockInfo, path: string): GitLabLockInfo {
 }
 
 /**
- * Convert GitLab lock info to swamp format
+ * The part of a GitLab lock response that describes the current holder.
+ *
+ * GitLab stores only these three fields for a lock: `ID` (the lock ID the
+ * holder sent), `Who` (the GitLab username of the token that took it — every
+ * machine sharing a token reports the same name) and `Created` (when GitLab
+ * recorded the lock).
  */
-function fromGitLabLockInfo(gitlabInfo: GitLabLockInfo): LockInfo {
-  // Parse holder from Who field
-  const holder = gitlabInfo.Who || "unknown";
-  const hostname = holder.split("@")[1] || "unknown";
+interface GitLabLockHolder {
+  ID: string;
+  Who: string;
+  Created: string;
+}
 
+/** Outcome of one `POST /lock`: taken, or held by someone else. */
+type LockAttempt =
+  | { acquired: true }
+  | { acquired: false; holder: GitLabLockHolder | null };
+
+/**
+ * Parse the holder out of a `POST /lock` response body.
+ * Returns null when the body is not JSON or carries no lock ID.
+ */
+function parseLockHolder(body: string): GitLabLockHolder | null {
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    if (typeof parsed.ID !== "string" || parsed.ID === "") return null;
+    return {
+      ID: parsed.ID,
+      Who: typeof parsed.Who === "string" ? parsed.Who : "",
+      Created: typeof parsed.Created === "string" ? parsed.Created : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Convert a GitLab lock holder to swamp format.
+ *
+ * GitLab does not keep the `user@host` and pid this extension sends, so the
+ * holder is the GitLab username, and hostname and pid are unknown.
+ */
+function fromGitLabLockHolder(holder: GitLabLockHolder): LockInfo {
+  const who = holder.Who || "unknown";
   return {
-    holder,
-    hostname,
+    holder: who,
+    hostname: who.includes("@") ? who.split("@")[1] : "unknown",
     pid: 0, // Not available from GitLab
-    acquiredAt: gitlabInfo.Created,
+    acquiredAt: holder.Created,
     ttlMs: 10_000, // Default TTL (informational — GitLab has no server-side TTL)
-    nonce: gitlabInfo.ID,
+    nonce: holder.ID,
   };
 }
 
@@ -873,13 +935,13 @@ class GitLabLock implements DistributedLock {
           };
 
           const gitlabLockInfo = toGitLabLockInfo(info, this.stateName);
-          const acquired = await this.client.lock(
+          const outcome = await this.client.lock(
             this.stateName,
             gitlabLockInfo,
             deadline,
           );
 
-          if (acquired) {
+          if (outcome.acquired) {
             this.lockInfo = info;
             this.startHeartbeat();
             span.setAttributes({
@@ -891,21 +953,21 @@ class GitLabLock implements DistributedLock {
 
           contended = true;
 
-          // Check if existing lock is stale
-          const existing = await this.client.getLockInfo(
-            this.stateName,
-            deadline,
-          );
+          // The 409 names the current holder; check whether it is stale.
+          const existing = outcome.holder;
           if (existing) {
             span.setAttribute(Attr.LOCK_HOLDER, existing.Who);
             const createdAt = new Date(existing.Created).getTime();
             const age = Date.now() - createdAt;
             // Consider lock stale if older than staleLockThresholdMs
             // (decoupled from TTL because GitLab locks have no
-            // server-side refresh)
+            // server-side refresh). An unparseable Created gives NaN, which
+            // is never stale.
             if (age > this.staleLockThresholdMs) {
-              // Force release stale lock
-              await this.client.unlock(this.stateName, existing, deadline);
+              // Force release stale lock. Unlocking by the holder's own ID
+              // means a lock that changed hands since the 409 answers 409
+              // and is left alone.
+              await this.client.unlock(this.stateName, existing.ID, deadline);
               attempt++;
               recordRetry(attempt, 0, { "retry.reason": "stale_lock_stolen" });
               continue;
@@ -942,8 +1004,10 @@ class GitLabLock implements DistributedLock {
       this.stopHeartbeat();
 
       if (this.lockInfo) {
-        const gitlabLockInfo = toGitLabLockInfo(this.lockInfo, this.stateName);
-        await this.client.unlock(this.stateName, gitlabLockInfo);
+        await this.client.unlock(
+          this.stateName,
+          toGitLabLockInfo(this.lockInfo, this.stateName).ID,
+        );
         this.lockInfo = null;
       }
     });
@@ -966,12 +1030,12 @@ class GitLabLock implements DistributedLock {
     return await withSpan("gitlab-datastore lock inspect", {
       [Attr.LOCK_KEY]: this.stateName,
     }, async (span) => {
-      const gitlabInfo = await this.client.getLockInfo(this.stateName);
-      if (!gitlabInfo) {
+      const holder = await this.client.readLockHolder(this.stateName);
+      if (!holder) {
         return null;
       }
-      span.setAttribute(Attr.LOCK_HOLDER, gitlabInfo.Who);
-      return fromGitLabLockInfo(gitlabInfo);
+      span.setAttribute(Attr.LOCK_HOLDER, holder.Who);
+      return fromGitLabLockHolder(holder);
     });
   }
 
@@ -979,16 +1043,16 @@ class GitLabLock implements DistributedLock {
     return await withSpan("gitlab-datastore lock forceRelease", {
       [Attr.LOCK_KEY]: this.stateName,
     }, async () => {
-      const gitlabInfo = await this.client.getLockInfo(this.stateName);
-      if (!gitlabInfo) {
+      const holder = await this.client.readLockHolder(this.stateName);
+      if (!holder) {
         return false;
       }
 
-      if (gitlabInfo.ID !== expectedNonce) {
+      if (holder.ID !== expectedNonce) {
         return false;
       }
 
-      const released = await this.client.unlock(this.stateName, gitlabInfo);
+      const released = await this.client.unlock(this.stateName, holder.ID);
       // If this instance itself held that lock, drop its local state too.
       // Leaving the heartbeat running would keep refreshing the timestamp of a
       // lock this object no longer owns, and would keep the interval alive for
