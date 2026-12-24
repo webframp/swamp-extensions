@@ -53,12 +53,22 @@ function createMockGitLabServer(): {
   rateLimitRetryAfter: Map<string, string>;
   /** path -> total requests received, counted regardless of rate limiting. */
   requestCounts: Map<string, number>;
+  /** Behaviour knobs for the lock routes; tests mutate these. */
+  lockHooks: {
+    /** POST /lock calls to answer with 500 before doing anything. */
+    failBeforeStore: number;
+    /** POST /lock calls that store the lock and then answer 500. */
+    failAfterStore: number;
+    /** Offset (ms) of the mock's clock, sent as the 409's Date header. */
+    clockOffsetMs: number;
+  };
 } {
   const states = new Map<string, Uint8Array>();
   const locks = new Map<string, unknown>();
   const rateLimitCounts = new Map<string, number>();
   const rateLimitRetryAfter = new Map<string, string>();
   const requestCounts = new Map<string, number>();
+  const lockHooks = { failBeforeStore: 0, failAfterStore: 0, clockOffsetMs: 0 };
 
   const handler = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
@@ -149,6 +159,11 @@ function createMockGitLabServer(): {
       // because GitLab stores nothing else.
       if (req.method === "POST") {
         const requested = await req.json() as Record<string, string>;
+        if (lockHooks.failBeforeStore > 0) {
+          lockHooks.failBeforeStore--;
+          return new Response("boom", { status: 500 });
+        }
+        const serverNow = () => new Date(Date.now() + lockHooks.clockOffsetMs);
         const echo = (held: { ID: string; Who: string; Created: string }) => ({
           Operation: requested.Operation,
           Info: requested.Info,
@@ -162,14 +177,21 @@ function createMockGitLabServer(): {
           | { ID: string; Who: string; Created: string }
           | undefined;
         if (held) {
-          return Response.json(echo(held), { status: 409 });
+          return Response.json(echo(held), {
+            status: 409,
+            headers: { Date: serverNow().toUTCString() },
+          });
         }
         const taken = {
           ID: requested.ID,
           Who: MOCK_GITLAB_USERNAME,
-          Created: new Date().toISOString(),
+          Created: serverNow().toISOString(),
         };
         locks.set(stateName, taken);
+        if (lockHooks.failAfterStore > 0) {
+          lockHooks.failAfterStore--;
+          return new Response("boom", { status: 502 });
+        }
         return Response.json(echo(taken), { status: 200 });
       }
 
@@ -204,6 +226,7 @@ function createMockGitLabServer(): {
     rateLimitCounts,
     rateLimitRetryAfter,
     requestCounts,
+    lockHooks,
   };
 }
 
@@ -1788,14 +1811,8 @@ Deno.test({
         message = (e as Error).message;
       }
       assertEquals(message.includes("no lock ID"), true);
-      // forceRelease must not report success on a lock it cannot see.
-      let forceThrew = false;
-      try {
-        await lock.forceRelease("anything");
-      } catch {
-        forceThrew = true;
-      }
-      assertEquals(forceThrew, true);
+      // forceRelease unlocks by ID; a non-matching ID is refused (409).
+      assertEquals(await lock.forceRelease("anything"), false);
     } finally {
       await server.shutdown();
     }
@@ -1827,6 +1844,173 @@ Deno.test({
         message = (e as Error).message;
       }
       assertEquals(message.includes("could not release it"), true);
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "stale check uses GitLab's clock: a fast local clock steals nothing",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      // GitLab's clock is 120s behind this machine. The lock was taken 5s
+      // ago by GitLab's clock, so by the local clock it looks 125s old.
+      mock.lockHooks.clockOffsetMs = -120_000;
+      const stateName = "swamp--lock--%2ftest%2fpath";
+      mock.locks.set(stateName, {
+        ID: "fresh-id",
+        Who: "someone",
+        Created: new Date(Date.now() - 125_000).toISOString(),
+      });
+      const lock = lockTestProvider(mock.port).createLock("/test/path", {
+        retryIntervalMs: 50,
+        maxWaitMs: 300,
+        staleLockThresholdMs: 60_000,
+      });
+      let message = "";
+      try {
+        await lock.acquire();
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message.includes("Lock timeout"), true);
+      assertEquals(
+        (mock.locks.get(stateName) as { ID: string }).ID,
+        "fresh-id",
+      );
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "stale check uses GitLab's clock: a slow local clock still recovers",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      // GitLab's clock is 120s ahead. The lock is 125s old by GitLab's
+      // clock, though only 5s old by the local one.
+      mock.lockHooks.clockOffsetMs = 120_000;
+      const stateName = "swamp--lock--%2ftest%2fpath";
+      mock.locks.set(stateName, {
+        ID: "dead-id",
+        Who: "someone",
+        Created: new Date(Date.now() - 5_000).toISOString(),
+      });
+      const lock = lockTestProvider(mock.port).createLock("/test/path", {
+        retryIntervalMs: 50,
+        maxWaitMs: 2_000,
+        staleLockThresholdMs: 60_000,
+      });
+      await lock.acquire();
+      assertEquals(
+        (mock.locks.get(stateName) as { ID: string }).ID === "dead-id",
+        false,
+      );
+      await lock.release();
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "acquire retries a 5xx from POST /lock instead of failing",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      mock.lockHooks.failBeforeStore = 2;
+      const lock = lockTestProvider(mock.port).createLock("/test/path", {
+        retryIntervalMs: 20,
+        maxWaitMs: 2_000,
+      });
+      await lock.acquire();
+      assertEquals(mock.locks.size, 1);
+      await lock.release();
+      assertEquals(mock.locks.size, 0);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "acquire recognises its own lock after a 5xx that stored it",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      mock.lockHooks.failAfterStore = 1;
+      const lock = lockTestProvider(mock.port).createLock("/test/path", {
+        retryIntervalMs: 20,
+        maxWaitMs: 2_000,
+        staleLockThresholdMs: 60_000,
+      });
+      const start = Date.now();
+      await lock.acquire();
+      // Recognised on the next try, not after waiting for it to go stale.
+      assertEquals(Date.now() - start < 1_000, true);
+      const held = mock.locks.get("swamp--lock--%2ftest%2fpath") as {
+        ID: string;
+      };
+      assertEquals((await lock.inspect())?.nonce, held.ID);
+      await lock.release();
+      assertEquals(mock.locks.size, 0);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "inspect retries a 5xx probe and releases a probe lock it stored",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const lock = lockTestProvider(mock.port).createLock("/test/path");
+      mock.lockHooks.failBeforeStore = 1;
+      assertEquals(await lock.inspect(), null);
+      mock.lockHooks.failAfterStore = 1;
+      assertEquals(await lock.inspect(), null);
+      assertEquals(mock.locks.size, 0);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "release throws when GitLab answers 404 (project not found)",
+  sanitizeResources: false,
+  fn: async () => {
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      if (new URL(req.url).pathname.endsWith("/lock")) {
+        if (req.method === "POST") {
+          const body = await req.json();
+          return Response.json({ ID: body.ID, Who: "u", Created: "" });
+        }
+        return new Response(null, { status: 404 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    try {
+      const lock = lockTestProvider((server.addr as Deno.NetAddr).port)
+        .createLock("/test/path");
+      await lock.acquire();
+      let message = "";
+      try {
+        await lock.release();
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message.includes("404"), true);
     } finally {
       await server.shutdown();
     }
