@@ -17,27 +17,34 @@ this release that never happened, only because stale-lock recovery never ran.
 The heartbeat does not refresh the lock in GitLab, and the 60-second threshold
 cannot be configured, so keep operations that take the lock under 60 seconds.
 
-**Changed:** A lock's age is measured on GitLab's clock (its creation time
-against the `Date` of GitLab's response), so clock skew between machines can
-neither steal a fresh lock nor keep a dead one.
+**Changed:** `lock status` reports a lock's TTL as 60 seconds, the stale
+threshold, because swamp force-releases a lock older than its TTL and GitLab
+never refreshes one. A lock's age is measured on GitLab's clock (its creation
+time against the `Date` of GitLab's response), so clock skew between machines
+neither steals a fresh lock nor keeps a dead one.
 
 **Changed:** `lock status` shows the GitLab username of the token that holds the
 lock, not `user@host`, because GitLab stores only the lock ID, the username and
 the creation time. Machines that share a token show the same name. Hostname
 and pid show as unknown.
 
-**Changed:** `lock status` reads the holder with `POST /lock` under a throwaway
-lock ID, which it releases at once when the lock is free. It therefore needs
-permission to lock Terraform state; a read-only token gets 403.
-`lock release --force` unlocks by lock ID without probing.
+**Changed:** Reading a lock (`lock status`, before `lock release --force`, and
+while a model run waits on a structural command) probes with `POST /lock` under
+a throwaway lock ID, released at once when the lock is free. It therefore needs
+the permission to lock Terraform state: the Maintainer or Owner role, with an
+`api` token. Another process's probe is never reported as a holder.
 
-**Changed:** A 5xx from `POST /lock` is retried until the lock wait times out,
-instead of failing the command. An unlock answered with 404 (project not found)
-now fails instead of counting as released.
+**Changed:** A 5xx from GitLab while taking, stealing or probing a lock is
+retried instead of failing the command; a lock wait that times out names the
+last GitLab error. A lock GitLab stored behind a failed response is released
+when the wait gives up. Waiting for a lock now stops when swamp cancels it.
+An unlock answered with 404 (project not found) fails instead of counting as
+released.
 
 **Changed:** The `GitLab getLockInfo` span is gone. Lock reads appear as
 `GitLab lock` and `GitLab unlock` spans, and 5xx retries as `retry` events
 with `retry.reason` `server_error`.
 
-**Upgrade note:** No configuration or data changes. Pull the new version on
+**Upgrade note:** No configuration or data changes. The token must have the
+Maintainer role (it already needed it to take locks). Pull the new version on
 every machine that shares the datastore so all of them recover stale locks.

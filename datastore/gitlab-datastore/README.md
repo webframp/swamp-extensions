@@ -127,15 +127,17 @@ HTTP method, status, project ID, state name, and host.
 
 A lock older than 60 seconds is considered stale, and the next process waiting
 for it releases it and takes it over. This is how a lock left by a crashed
-process recovers. Age is measured on GitLab's clock, from the lock's creation
-time to the `Date` of GitLab's response, so clock skew between machines does
-not change it.
+process recovers. Swamp itself applies the same rule: `lock status` reports the
+lock's TTL as 60 seconds, because GitLab never refreshes a lock. Age is measured
+on GitLab's clock, from the lock's creation time to the `Date` of GitLab's
+response, so clock skew between machines does not change it. Only a response
+with no `Date` header falls back to the local clock.
 
 The same rule applies to a live holder. The heartbeat updates local metadata
 only and does not refresh the lock in GitLab, so a model method that holds a
-lock for more than 60 seconds can lose it to a waiting process, without
-notice, and both then write. Swamp's lock options have no setting for the
-threshold, so keep operations that take the lock under 60 seconds.
+lock for more than 60 seconds can lose it to a waiting process, without notice,
+and both then write. Swamp's lock options have no setting for the threshold, so
+keep operations that take the lock under 60 seconds.
 
 ### Lock status shows a GitLab username, and inspecting a lock takes it briefly
 
@@ -147,17 +149,20 @@ other lock details, so:
 - `swamp datastore lock status` reports the GitLab username of the token that
   took the lock, not the `user@host` of the process. Every machine that shares a
   token shows the same name. Hostname and pid show as unknown.
-- `swamp datastore lock status` probes with a throwaway lock ID. When the lock
-  is free, the probe holds it for one round trip and releases it straight away;
-  a process acquiring at that moment retries after one retry interval. A 5xx
-  from GitLab is retried with the same probe ID. If the release still fails,
-  the command reports the probe's lock ID, and the 60-second stale rule clears
-  it like any abandoned lock.
-- Because the probe takes a lock, `lock status` needs permission to lock
-  Terraform state: a token with the `api` scope and at least the Developer
-  role. A token that can only read state gets 403.
-- `swamp datastore lock release --force` does not probe. It unlocks by the given
-  lock ID, which GitLab compares atomically, so it releases only that lock.
+- Reading a lock probes with a throwaway lock ID. When the lock is free, the
+  probe holds it for one round trip and releases it straight away; a process
+  acquiring at that moment retries after one retry interval. Swamp reads the
+  lock this way for `lock status`, before `lock release --force`, and while a
+  model run waits for a structural command. Another process's probe is not
+  reported as a holder; the read waits for it to go and tries again. A 5xx from
+  GitLab is retried with the same probe ID. If the release still fails, the
+  error names the probe's lock ID, and the 60-second stale rule clears it like
+  any abandoned lock.
+- Because the probe takes a lock, reading one needs the same permission as
+  taking one: GitLab requires the Maintainer or Owner role to lock Terraform
+  state, with a token of `api` scope. A token without it gets 403.
+- `lock release --force` itself unlocks by the lock ID it was given, which
+  GitLab compares atomically, so it releases only that lock.
 
 ### Files larger than 4MB silently skipped during push
 

@@ -1691,7 +1691,16 @@ Deno.test({
         assertEquals(info.nonce, held.ID);
         assertEquals(info.holder, MOCK_GITLAB_USERNAME);
         assertEquals(info.hostname, "unknown");
-        assertEquals(info.acquiredAt, held.Created);
+        // acquiredAt is Created shifted onto the local clock by GitLab's Date
+        // header; with the mock on the local clock they agree to the second.
+        assertEquals(
+          Math.abs(Date.parse(info.acquiredAt) - Date.parse(held.Created)) <
+            1_500,
+          true,
+        );
+        // Core force-releases once age > ttlMs, so ttlMs is the stale
+        // threshold (60s default), never the 10s heartbeat TTL.
+        assertEquals(info.ttlMs, 60_000);
         // The probe must not have replaced or released the held lock.
         assertEquals(
           (mock.locks.get("swamp--lock--%2ftest%2fpath") as { ID: string }).ID,
@@ -1843,7 +1852,7 @@ Deno.test({
       } catch (e) {
         message = (e as Error).message;
       }
-      assertEquals(message.includes("could not release it"), true);
+      assertEquals(message.includes("could not settle"), true);
     } finally {
       await server.shutdown();
     }
@@ -2013,6 +2022,254 @@ Deno.test({
       assertEquals(message.includes("404"), true);
     } finally {
       await server.shutdown();
+    }
+  },
+});
+
+// swamp core's own stale rule (src/cli/repo_context.ts): a lock is stale, and
+// force-released, once Date.now() - acquiredAt > ttlMs on the local clock.
+function coreThinksStale(info: { acquiredAt: string; ttlMs: number }) {
+  return Date.now() - new Date(info.acquiredAt).getTime() > info.ttlMs;
+}
+
+Deno.test({
+  name: "core's stale rule keeps a 15s-old live lock (GitLab never refreshes)",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      mock.locks.set("swamp--lock--%2ftest%2fpath", {
+        ID: "live-id",
+        Who: "someone",
+        Created: new Date(Date.now() - 15_000).toISOString(),
+      });
+      const info = await lockTestProvider(mock.port).createLock("/test/path")
+        .inspect();
+      assertExists(info);
+      assertEquals(coreThinksStale(info), false);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "core's stale rule measures age on GitLab's clock, whatever the skew",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const stateName = "swamp--lock--%2ftest%2fpath";
+      const lock = lockTestProvider(mock.port).createLock("/test/path");
+      // GitLab 120s behind: a lock 5s old by GitLab's clock is live.
+      mock.lockHooks.clockOffsetMs = -120_000;
+      mock.locks.set(stateName, {
+        ID: "fresh",
+        Who: "someone",
+        Created: new Date(Date.now() - 125_000).toISOString(),
+      });
+      assertEquals(coreThinksStale((await lock.inspect())!), false);
+      // GitLab 120s ahead: a lock 90s old by GitLab's clock is stale.
+      mock.lockHooks.clockOffsetMs = 120_000;
+      mock.locks.set(stateName, {
+        ID: "dead",
+        Who: "someone",
+        Created: new Date(Date.now() + 30_000).toISOString(),
+      });
+      assertEquals(coreThinksStale((await lock.inspect())!), true);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "inspect does not report another process's probe as the holder",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const stateName = "swamp--lock--%2ftest%2fpath";
+      mock.locks.set(stateName, {
+        ID: "swamp-probe-other",
+        Who: "someone",
+        Created: new Date().toISOString(),
+      });
+      // The other probe releases its lock a moment later.
+      setTimeout(() => mock.locks.delete(stateName), 150);
+      const lock = lockTestProvider(mock.port).createLock("/test/path");
+      assertEquals(await lock.inspect(), null);
+      assertEquals(mock.locks.size, 0);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "an abandoned probe lock is reported, so the stale rule can clear it",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      mock.locks.set("swamp--lock--%2ftest%2fpath", {
+        ID: "swamp-probe-abandoned",
+        Who: "someone",
+        Created: new Date(Date.now() - 120_000).toISOString(),
+      });
+      const info = await lockTestProvider(mock.port).createLock("/test/path")
+        .inspect();
+      assertEquals(info?.nonce, "swamp-probe-abandoned");
+      assertEquals(coreThinksStale(info!), true);
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "a timed-out acquire releases a lock GitLab stored behind a 5xx",
+  sanitizeResources: false,
+  fn: async () => {
+    // The first POST stores the lock and answers 502; every later POST
+    // answers 500, so acquire never learns it holds the lock and times out.
+    let held: string | undefined;
+    let posts = 0;
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      if (!new URL(req.url).pathname.endsWith("/lock")) {
+        return new Response(null, { status: 404 });
+      }
+      const body = await req.json();
+      if (req.method === "POST") {
+        if (posts++ === 0) {
+          held = body.ID;
+          return new Response("bad gateway", { status: 502 });
+        }
+        return new Response("boom", { status: 500 });
+      }
+      if (held === undefined || held !== body.ID) {
+        return new Response(null, { status: 409 });
+      }
+      held = undefined;
+      return new Response(null, { status: 200 });
+    });
+    try {
+      const lock = lockTestProvider((server.addr as Deno.NetAddr).port)
+        .createLock("/test/path", { retryIntervalMs: 20, maxWaitMs: 200 });
+      let error: Error | undefined;
+      try {
+        await lock.acquire();
+      } catch (e) {
+        error = e as Error;
+      }
+      assertExists(error);
+      assertEquals(error.message.includes("Lock timeout"), true);
+      // The timeout names the GitLab failure it kept hitting.
+      assertEquals(error.message.includes("500"), true);
+      // The lock stored behind the 502 was released.
+      assertEquals(held, undefined);
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "a stale-steal unlock that gets a 5xx is retried, not fatal",
+  sanitizeResources: false,
+  fn: async () => {
+    let deleteFailures = 1;
+    const locks = new Map<string, { ID: string; Created: string }>();
+    locks.set("s", {
+      ID: "dead",
+      Created: new Date(Date.now() - 120_000).toISOString(),
+    });
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      if (!new URL(req.url).pathname.endsWith("/lock")) {
+        return new Response(null, { status: 404 });
+      }
+      const body = await req.json();
+      const held = locks.get("s");
+      if (req.method === "POST") {
+        if (held) {
+          return Response.json({ ...held, Who: "u" }, {
+            status: 409,
+            headers: { Date: new Date().toUTCString() },
+          });
+        }
+        locks.set("s", { ID: body.ID, Created: new Date().toISOString() });
+        return Response.json({ ID: body.ID, Who: "u" });
+      }
+      if (deleteFailures-- > 0) return new Response("boom", { status: 500 });
+      if (!held || held.ID !== body.ID) {
+        return new Response(null, { status: 409 });
+      }
+      locks.delete("s");
+      return new Response(null, { status: 200 });
+    });
+    try {
+      const lock = lockTestProvider((server.addr as Deno.NetAddr).port)
+        .createLock("/test/path", { retryIntervalMs: 20, maxWaitMs: 2_000 });
+      await lock.acquire();
+      assertEquals(locks.get("s")?.ID === "dead", false);
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "acquire stops with the caller's abort reason and holds nothing",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      mock.locks.set("swamp--lock--%2ftest%2fpath", {
+        ID: "held",
+        Who: "someone",
+        Created: new Date().toISOString(),
+      });
+      const controller = new AbortController();
+      const lock = lockTestProvider(mock.port).createLock("/test/path", {
+        retryIntervalMs: 20,
+        maxWaitMs: 5_000,
+      });
+      setTimeout(() => controller.abort(new Error("caller gave up")), 100);
+      const start = Date.now();
+      let message = "";
+      try {
+        await lock.acquire(controller.signal);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message, "caller gave up");
+      assertEquals(Date.now() - start < 2_000, true);
+      assertEquals(
+        (mock.locks.get("swamp--lock--%2ftest%2fpath") as { ID: string }).ID,
+        "held",
+      );
+    } finally {
+      await mock.server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "unlock refuses to send a DELETE without a lock ID",
+  sanitizeResources: false,
+  fn: async () => {
+    const mock = createMockGitLabServer();
+    try {
+      const lock = lockTestProvider(mock.port).createLock("/test/path");
+      let message = "";
+      try {
+        await lock.forceRelease("");
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      assertEquals(message.includes("needs a lock ID"), true);
+    } finally {
+      await mock.server.shutdown();
     }
   },
 });
