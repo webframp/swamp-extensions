@@ -12,7 +12,8 @@
 - `swamp datastore lock release --force` returned false and released nothing.
 
 **Changed:** A lock held for more than 60 seconds by a process that is still
-running can now be taken by a waiting process, and both then write. Before
+running can now be taken by a waiting process, and both then write; swamp also
+treats such a run as abandoned when another command settles its records. Before
 this release that never happened, only because stale-lock recovery never ran.
 The heartbeat does not refresh the lock in GitLab, and the 60-second threshold
 cannot be configured, so keep operations that take the lock under 60 seconds.
@@ -28,15 +29,19 @@ lock, not `user@host`, because GitLab stores only the lock ID, the username and
 the creation time. Machines that share a token show the same name. Hostname
 and pid show as unknown.
 
-**Changed:** Reading a lock (`lock status`, before `lock release --force`, and
-while a model run waits on a structural command) probes with `POST /lock` under
-a throwaway lock ID, released at once when the lock is free. It therefore needs
-the permission to lock Terraform state: the Maintainer or Owner role, with an
-`api` token. Another process's probe is never reported as a holder.
+**Changed:** Reading a lock probes with `POST /lock` under a throwaway lock ID,
+released at once when the lock is free. Swamp reads locks on every model run, so
+each run makes a few more GitLab calls (two for a free lock, one for a held
+one), and the first read of a never-locked key creates an empty Terraform state.
+Reading needs the permission to lock Terraform state: the Maintainer or Owner
+role, with an `api` token. Without it, swamp runs unlocked reads on the local
+cache with a warning instead of pulling. Another process's probe is never
+reported as a holder.
 
-**Changed:** A 5xx from GitLab while taking, stealing or probing a lock is
-retried instead of failing the command; a lock wait that times out names the
-last GitLab error. A lock GitLab stored behind a failed response is released
+**Changed:** A 5xx from GitLab while taking, stealing, probing or releasing a
+lock is retried instead of failing the command. A lock wait that times out
+names the last GitLab error and the holder, and swamp now reports it as its own
+lock timeout. A lock GitLab stored behind a failed response is released
 when the wait gives up. Waiting for a lock now stops when swamp cancels it.
 An unlock answered with 404 (project not found) fails instead of counting as
 released.

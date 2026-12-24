@@ -136,8 +136,10 @@ with no `Date` header falls back to the local clock.
 The same rule applies to a live holder. The heartbeat updates local metadata
 only and does not refresh the lock in GitLab, so a model method that holds a
 lock for more than 60 seconds can lose it to a waiting process, without notice,
-and both then write. Swamp's lock options have no setting for the threshold, so
-keep operations that take the lock under 60 seconds.
+and both then write. Swamp also treats a run whose lock is older than 60 seconds
+as abandoned when another command on the same checkout settles its records.
+Swamp's lock options have no setting for the threshold, so keep operations that
+take the lock under 60 seconds.
 
 ### Lock status shows a GitLab username, and inspecting a lock takes it briefly
 
@@ -151,16 +153,23 @@ other lock details, so:
   token shows the same name. Hostname and pid show as unknown.
 - Reading a lock probes with a throwaway lock ID. When the lock is free, the
   probe holds it for one round trip and releases it straight away; a process
-  acquiring at that moment retries after one retry interval. Swamp reads the
-  lock this way for `lock status`, before `lock release --force`, and while a
-  model run waits for a structural command. Another process's probe is not
-  reported as a holder; the read waits for it to go and tries again. A 5xx from
-  GitLab is retried with the same probe ID. If the release still fails, the
-  error names the probe's lock ID, and the 60-second stale rule clears it like
-  any abandoned lock.
+  acquiring at that moment retries after one retry interval. Swamp reads locks
+  often: on every model run (before and after it takes the model lock, and
+  before it publishes), for `lock status`, before `lock release --force`, and
+  while a run waits for a structural command. Reading a free lock costs two
+  GitLab calls (lock and unlock); reading a held one costs one.
+- Another process's probe is never reported as a holder: the read waits for it
+  to go and looks again, and reports the lock as free if it only ever meets
+  probes. A probe lock left behind by a failure is taken by the next acquire
+  once it is past the stale threshold. A 5xx from GitLab is retried with the
+  same probe ID, and a probe that gives up releases its own lock.
+- The first read of a key that was never locked creates an empty Terraform
+  state for it, which shows in GitLab's Terraform states page. It holds no
+  data.
 - Because the probe takes a lock, reading one needs the same permission as
   taking one: GitLab requires the Maintainer or Owner role to lock Terraform
-  state, with a token of `api` scope. A token without it gets 403.
+  state, with a token of `api` scope. A token without it gets 403, and swamp
+  then runs unlocked reads on the local cache with a warning instead of pulling.
 - `lock release --force` itself unlocks by the lock ID it was given, which
   GitLab compares atomically, so it releases only that lock.
 

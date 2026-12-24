@@ -779,22 +779,36 @@ class GitLabStateClient {
     stateName: string,
     signal?: AbortSignal,
   ): Promise<LockHolderRead | null> {
-    let lastProbeHolder: LockHolderRead | null = null;
     for (let round = 1; round <= LOCK_PROBE_ROUNDS; round++) {
       const probeId = `${LOCK_PROBE_ID_PREFIX}${crypto.randomUUID()}`;
-      const attempt = await this.withServerErrorRetry(
-        () =>
-          this.lock(stateName, {
-            ID: probeId,
-            Operation: "swamp-lock-probe",
-            Info: "read-only probe; released immediately",
-            Who: "swamp",
-            Version: "1",
-            Created: new Date().toISOString(),
-            Path: stateName,
-          }, signal),
-        signal,
-      );
+      let attempt: LockAttempt;
+      try {
+        attempt = await this.withServerErrorRetry(
+          () =>
+            this.lock(stateName, {
+              ID: probeId,
+              Operation: "swamp-lock-probe",
+              Info: "read-only probe; released immediately",
+              Who: "swamp",
+              Version: "1",
+              Created: new Date().toISOString(),
+              Path: stateName,
+            }, signal),
+          signal,
+        );
+      } catch (error) {
+        // A POST GitLab committed can still fail on this side; release the
+        // probe's lock, best effort, so a blip never leaves it held. GitLab
+        // compares the ID, so this can only free the probe's own lock.
+        try {
+          await this.unlock(
+            stateName,
+            probeId,
+            AbortSignal.timeout(ABANDONED_LOCK_RELEASE_TIMEOUT_MS),
+          );
+        } catch { /* best effort; the stale rule clears it otherwise */ }
+        throw error;
+      }
 
       if (!attempt.acquired && attempt.holder?.ID !== probeId) {
         if (!attempt.holder) {
@@ -805,10 +819,14 @@ class GitLabStateClient {
             `GitLab lock probe for state "${stateName}": the state is locked but GitLab returned no lock ID`,
           );
         }
-        const read = { holder: attempt.holder, serverNow: attempt.serverNow };
-        if (!attempt.holder.ID.startsWith(LOCK_PROBE_ID_PREFIX)) return read;
-        lastProbeHolder = read;
-        await sleep(LOCK_PROBE_RETRY_DELAY_MS * round, signal);
+        if (!attempt.holder.ID.startsWith(LOCK_PROBE_ID_PREFIX)) {
+          return { holder: attempt.holder, serverNow: attempt.serverNow };
+        }
+        // Another process's probe holds the lock for a round trip; it
+        // protects nothing. Wait for it and look again.
+        if (round < LOCK_PROBE_ROUNDS) {
+          await sleep(LOCK_PROBE_RETRY_DELAY_MS * round, signal);
+        }
         continue;
       }
 
@@ -831,14 +849,15 @@ class GitLabStateClient {
       // already freed it or someone else now holds it. Probe again to learn
       // which.
     }
-    if (lastProbeHolder) return lastProbeHolder;
-    throw new Error(
-      `GitLab lock probe for state "${stateName}" could not settle who holds the lock after ${LOCK_PROBE_ROUNDS} rounds`,
-    );
+    // Every round met a probe, or a release the next round could not
+    // explain. A probe guards no data, and acquire() takes any lock past the
+    // stale threshold whatever its ID, so report the lock as free rather
+    // than as held by a holder that does not exist.
+    return null;
   }
 
   /** Run `fn`, retrying a 5xx a few times with a short, growing delay. */
-  private async withServerErrorRetry<T>(
+  async withServerErrorRetry<T>(
     fn: () => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
@@ -1009,6 +1028,8 @@ class GitLabLock implements DistributedLock {
   private readonly retryIntervalMs: number;
   private readonly maxWaitMs: number;
   private readonly staleLockThresholdMs: number;
+  /** The key swamp asked to lock, reported in a lock timeout. */
+  private readonly lockKey: string;
   private lockInfo: LockInfo | null = null;
   private heartbeatId: ReturnType<typeof setInterval> | undefined;
 
@@ -1016,9 +1037,11 @@ class GitLabLock implements DistributedLock {
     client: GitLabStateClient,
     stateName: string,
     options?: LockOptions,
+    lockKey: string = stateName,
   ) {
     this.client = client;
     this.stateName = stateName;
+    this.lockKey = lockKey;
     this.ttlMs = options?.ttlMs ?? 10_000;
     this.retryIntervalMs = options?.retryIntervalMs ?? 500;
     this.maxWaitMs = options?.maxWaitMs ?? 30_000;
@@ -1040,6 +1063,7 @@ class GitLabLock implements DistributedLock {
       let contended = false;
       let attempt = 0;
       let lastServerError: unknown;
+      let lastHolder: LockHolderRead | null = null;
       // One lock ID for the whole acquire. A POST /lock that stores the lock
       // and then fails with a 5xx is retried; the next 409 names this ID as
       // the holder, so the lock is recognised as ours rather than left to
@@ -1096,6 +1120,7 @@ class GitLabLock implements DistributedLock {
             // The 409 names the current holder; check whether it is stale.
             const existing = outcome.holder;
             if (existing) {
+              lastHolder = { holder: existing, serverNow: outcome.serverNow };
               span.setAttribute(Attr.LOCK_HOLDER, existing.Who);
               const createdAt = Date.parse(existing.Created);
               // Created is GitLab's clock, so measure the age on GitLab's
@@ -1159,11 +1184,23 @@ class GitLabLock implements DistributedLock {
         const message = lastServerError instanceof Error
           ? `Lock timeout after ${this.maxWaitMs}ms (last GitLab error: ${lastServerError.message})`
           : `Lock timeout after ${this.maxWaitMs}ms`;
-        throw new Error(
-          message,
-          lastServerError === undefined
-            ? undefined
-            : { cause: lastServerError },
+        // The fields swamp core reads to report a lock timeout as its own
+        // (code, lockKey, waitedMs, holder).
+        throw Object.assign(
+          new Error(
+            message,
+            lastServerError === undefined
+              ? undefined
+              : { cause: lastServerError },
+          ),
+          {
+            code: "lock_timeout",
+            lockKey: this.lockKey,
+            waitedMs: Date.now() - start,
+            holder: lastHolder === null
+              ? null
+              : fromGitLabLockHolder(lastHolder, this.staleLockThresholdMs),
+          },
         );
       } catch (error) {
         // A POST that GitLab committed can still fail on this side (a 5xx
@@ -1190,9 +1227,11 @@ class GitLabLock implements DistributedLock {
       this.stopHeartbeat();
 
       if (this.lockInfo) {
-        await this.client.unlock(
-          this.stateName,
-          toGitLabLockInfo(this.lockInfo, this.stateName).ID,
+        const lockId = toGitLabLockInfo(this.lockInfo, this.stateName).ID;
+        // A 5xx is retried: a lost release would hold the lock until the
+        // stale threshold.
+        await this.client.withServerErrorRetry(() =>
+          this.client.unlock(this.stateName, lockId)
         );
         this.lockInfo = null;
       }
@@ -2170,7 +2209,7 @@ export const datastore = {
           (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
         );
         const lockStateName = `${parsed.statePrefix}--lock--${sanitized}`;
-        return new GitLabLock(client, lockStateName, options);
+        return new GitLabLock(client, lockStateName, options, key);
       },
 
       createVerifier: (): DatastoreVerifier => ({
