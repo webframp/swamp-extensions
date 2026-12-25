@@ -108,6 +108,27 @@ async function persistedAction(
   return { bundleHash };
 }
 
+Deno.test("method arguments do not reject the global args swamp passes to them", () => {
+  // swamp merges a behavior's global arguments into each method's argument
+  // object, so a strict method schema fails every run with "Unrecognized
+  // keys". Each schema may still fail on its own required fields here; it
+  // must never fail on the global keys.
+  const globalKeys = new Set(Object.keys({ ...globalArgs, reviewPolicy: {} }));
+  for (const [name, method] of Object.entries(model.methods)) {
+    const result = method.arguments.safeParse({
+      ...globalArgs,
+      reviewPolicy: {},
+    });
+    const rejectedGlobals = result.success ? [] : result.error.issues.filter((
+      issue,
+    ) =>
+      issue.code === "unrecognized_keys" &&
+      issue.keys.some((key) => globalKeys.has(key))
+    );
+    assertEquals(rejectedGlobals, [], name);
+  }
+});
+
 Deno.test("parse_target enforces configured allowlists", async () => {
   const context = testContext();
   await assertRejects(
@@ -333,6 +354,38 @@ Deno.test("approval requires Sean", () => {
     false,
   );
 });
+Deno.test("nested approval and bundle arguments stay strict", () => {
+  const binding = {
+    bundleHash: "b",
+    assessmentHash: "a",
+    sourceRevision: "s",
+    approvedActionIds: ["x"],
+    actor: "Sean",
+  };
+  assertEquals(
+    model.methods.bind_approval.arguments.safeParse({ binding }).success,
+    true,
+  );
+  // A caller must never be able to supply its own approval timestamp.
+  const forged = model.methods.bind_approval.arguments.safeParse({
+    binding: { ...binding, approvedAt: "2020-01-01T00:00:00.000Z" },
+  });
+  assertEquals(forged.success, false);
+  assertEquals(
+    forged.error?.issues.some((issue) =>
+      issue.code === "unrecognized_keys" && issue.keys.includes("approvedAt")
+    ),
+    true,
+  );
+  const bundleShape = model.methods.build_action_bundle.arguments.shape.bundle;
+  assertEquals(
+    bundleShape.safeParse({ smuggled: true }).error?.issues.some((issue) =>
+      issue.code === "unrecognized_keys" && issue.keys.includes("smuggled")
+    ),
+    true,
+  );
+});
+
 Deno.test("authorization rejects a bundle without a persisted Sean binding", async () => {
   const resources = new Map<string, Record<string, unknown>>();
   const context = testContext(resources);
