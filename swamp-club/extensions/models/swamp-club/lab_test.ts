@@ -15,6 +15,25 @@ Deno.test("Lab adapter exposes only the required scoped methods", () => {
   ]);
 });
 
+Deno.test("method arguments accept the global args swamp passes to them", () => {
+  assertEquals(
+    model.methods.get_lab_issue_context.arguments.safeParse({
+      ...globalArgs,
+      issueNumber: 12,
+    }).success,
+    true,
+  );
+  assertEquals(
+    model.methods.post_ripple.arguments.safeParse({
+      ...globalArgs,
+      issueNumber: 12,
+      body: "Linked issue",
+      idempotencyKey: "ripple-12",
+    }).success,
+    true,
+  );
+});
+
 Deno.test("get_lab_issue_context bounds comments and reports truncation", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = () =>
