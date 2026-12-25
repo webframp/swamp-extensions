@@ -454,6 +454,8 @@ Deno.test("transfer_ownership strips a leading @ and records previous owners", a
         response: Record<string, unknown>;
       };
       assertEquals(data.previousOwners, ["webframp"]);
+      // Named by the new owner's id, never a timestamp.
+      assertEquals(getWrittenResources()[0].name, "ownership-twonines-u2");
       assertEquals(data.newOwner, "second");
       assertEquals(data.response, { owner: { username: "second" } });
     },

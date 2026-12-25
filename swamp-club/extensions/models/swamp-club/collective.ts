@@ -525,7 +525,7 @@ export const model = {
         const record = (response: Record<string, unknown>) =>
           context.writeResource(
             "ownershipTransfer",
-            `ownership-${collective}-${Date.now()}`,
+            `ownership-${collective}-${target.userId}`,
             {
               collective,
               previousOwners,
