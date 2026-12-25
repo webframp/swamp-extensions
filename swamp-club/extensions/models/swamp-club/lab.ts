@@ -71,7 +71,7 @@ async function request(ctx: Context, path: string, init?: RequestInit) {
 /** Narrow Swamp Club Lab intake and approval-gated ripple adapter. */
 export const model = {
   type: "@webframp/swamp-club",
-  version: "2026.11.20.1",
+  version: "2026.12.25.1",
   globalArguments: GlobalArgs,
   upgrades: [{
     toVersion: "2026.09.08.1",
@@ -110,6 +110,11 @@ export const model = {
     description:
       "No schema changes — adds optional fetchedAt/durationMs/collectedBy provenance fields",
     upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.25.1",
+    description:
+      "No schema changes — method arguments accept the global args swamp passes to methods",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
     labIssue: {
@@ -143,8 +148,7 @@ export const model = {
     get_lab_issue_context: {
       description:
         "Read one Lab issue and bounded activity without changing its lifecycle.",
-      arguments: z.object({ issueNumber: z.number().int().positive() })
-        .strict(),
+      arguments: z.object({ issueNumber: z.number().int().positive() }),
       execute: async (
         { issueNumber }: { issueNumber: number },
         context: Context,
@@ -196,7 +200,7 @@ export const model = {
         issueNumber: z.number().int().positive(),
         body: z.string().min(1).max(20000),
         idempotencyKey,
-      }).strict(),
+      }),
       execute: async (
         { issueNumber, body, idempotencyKey }: {
           issueNumber: number;
