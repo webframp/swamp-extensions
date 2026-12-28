@@ -34,7 +34,7 @@ swamp extension pull @webframp/stagecraft/gitlab-tracker   # pulls @webframp/git
 
 # The token, in a vault
 swamp vault create local_encryption gitlab
-echo "$GITLAB_TOKEN" | swamp vault put gitlab TOKEN
+swamp vault put gitlab TOKEN                 # prompts; never pass the token inline
 
 # The @webframp/gitlab instance the tracker runs its calls through. It needs no
 # arguments: the tracker supplies host and token on every call.
