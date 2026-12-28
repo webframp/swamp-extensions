@@ -1,7 +1,7 @@
 {
   "compilerOptions": { "strict": true },
   "tasks": {
-    "check": "deno check extensions/models/swamp-club/lab.ts",
+    "check": "deno check extensions/models/swamp-club/lab.ts extensions/models/swamp-club/collective.ts",
     "lint": "deno lint extensions/models/",
     "fmt": "deno fmt extensions/models/",
     "fmt:check": "deno fmt --check extensions/models/",
