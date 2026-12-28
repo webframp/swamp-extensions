@@ -145,6 +145,17 @@ jobs:
           echo "Diff base: $BASE"
           CHANGED_FILES=$(git diff --name-only "$BASE" "$HEAD_SHA")
 
+          # A beta commit that merges main into a PR branch ("Update branch")
+          # carries every file main gained since the branch's last update, so
+          # HEAD~1 alone would offer other PRs' extensions, already on stable,
+          # for a beta push the registry refuses. Keep only files this branch
+          # actually changes relative to main.
+          if [ "$CHANNEL" = "beta" ]; then
+            FORK_POINT=$(git merge-base origin/main "$HEAD_SHA" || echo "$BASE")
+            BRANCH_FILES=$(git diff --name-only "$FORK_POINT" "$HEAD_SHA")
+            CHANGED_FILES=$(comm -12 <(echo "$CHANGED_FILES" | sort) <(echo "$BRANCH_FILES" | sort))
+          fi
+
           echo "Changed files:"
           echo "$CHANGED_FILES"
 
