@@ -30,6 +30,7 @@ Extensions for [swamp](https://github.com/swamp-club/swamp) providing model inte
 | [`@webframp/aws/config-compliance`](aws/config-compliance/) | Reads AWS Config rule compliance evaluations as typed, queryable data (read-only) | `@aws-sdk/client-config-service`, `@aws-sdk/client-sts` |
 | [`@webframp/aws/bedrock-usage`](aws/bedrock-usage/) | Monitors AWS Bedrock token usage — input/output counts, per-model breakdowns, invocation rates via multi-account/region fan-out | `@aws-sdk/client-cloudwatch`, `@aws-sdk/credential-providers` |
 | [`@webframp/aws/guardduty`](aws/guardduty/) | Queries GuardDuty findings from a delegated administrator account across all member accounts in an AWS Organization | `@aws-sdk/client-guardduty` |
+| [`@webframp/aws/cloudtrail`](aws/cloudtrail/) | CloudTrail event-history search for incident triage — many regions in one run, callers grouped by principal and user agent with source IPs and error codes, CIDR filter, per-region coverage | `@aws-sdk/client-cloudtrail`, `@aws-sdk/client-ec2`, `@aws-sdk/client-sts`, `@aws-sdk/credential-providers` |
 | [`@webframp/aws/adopt`](aws/adopt/) | Discovers existing AWS infrastructure (EC2, RDS, CloudFormation, Secrets Manager) for brownfield adoption into swamp models | `@swamp/aws/ec2`, `@swamp/aws/rds`, `@swamp/aws/secretsmanager` |
 | [`@webframp/aws/drift-state`](aws/drift-state/) | Composes drift baselines, results, timelines, and velocity from existing adopt/inventory/terraform/config/dns/event-topology data, making no AWS API calls of its own | `@webframp/aws/adopt`, `@webframp/aws/inventory` |
 | [`@webframp/aws/securityhub-findings`](aws/securityhub-findings/) | Queries and manages the lifecycle (triage, archive, resolve, reopen) of AWS Security Hub findings from a delegated admin account | None |
@@ -235,6 +236,7 @@ swamp extension pull @webframp/aws/iam
 swamp extension pull @webframp/aws/config-compliance
 swamp extension pull @webframp/aws/bedrock-usage
 swamp extension pull @webframp/aws/guardduty
+swamp extension pull @webframp/aws/cloudtrail
 
 # Anthropic extensions
 swamp extension pull @webframp/anthropic/compliance
