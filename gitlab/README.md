@@ -108,7 +108,9 @@ fires the `@webframp/review-dashboard` report automatically.
 | `list_issues`         | Issues for a project                                             | `project`, `state?` (opened/closed/all)        |
 | `list_releases`       | Releases                                                         | `project`                                      |
 | `list_pipelines`      | Recent CI/CD pipelines                                           | `project`                                      |
-| `list_issue_notes`    | Comments on an issue                                             | `project`, `iid`                               |
+| `get_issue` | One issue with its description, assignees and full reference | `project` + `iid`, or `id` (global id) |
+| `list_issue_notes` | Comments on an issue, oldest first; system notes flagged | `project`, `iid`, `limit?` (default 50, max 1000) |
+| `list_issue_links` | Linked issues, each with its link id and type from this side | `project`, `iid` |
 | `list_mr_notes`       | Comments on a merge request                                      | `project`, `iid`                               |
 | `list_mr_discussions` | Resolvable MR threads with resolution state + slim diff position | `project`, `iid`, `first?`                     |
 | `list_issue_discussions` | Issue discussion threads (not resolvable, unlike MR discussions) | `project`, `iid`, `first?`                  |
@@ -128,6 +130,8 @@ fires the `@webframp/review-dashboard` report automatically.
 | `add_issue_note`          | Comment on an issue, or reply into a thread                       | `project`, `iid`, `body`, `discussionId?`                                                                                                                               |
 | `update_issue_note`       | Edit a comment on an issue                                        | `project`, `iid`, `noteId`, `body`                                                                                                                                      |
 | `delete_issue_note`       | Delete a comment on an issue                                      | `project`, `iid`, `noteId`                                                                                                                                              |
+| `create_issue_link` | Link two issues (relates_to, blocks, is_blocked_by) | `project`, `iid`, `targetProject`, `targetIid`, `linkType?` |
+| `delete_issue_link` | Remove a link between two issues by its id | `project`, `iid`, `issueLinkId` |
 | `set_issue_assignees`     | Set (replace) an issue's assignees                                | `project`, `iid`, `usernames`                                                                                                                                           |
 | `unassign_from_issues`    | Remove a user (default: you) from multiple issues in one fan-out  | `project`, `iids`, `username?`                                                                                                                                          |
 | `remove_work_item_parent` | Detach a work item from its parent (GraphQL)                      | `project`, `iid`                                                                                                                                                        |
@@ -165,13 +169,16 @@ view:
 | **projectInfo**         | Single project detail                        | webUrl, openIssuesCount, topics                           |
 | **mergeRequests**       | MR list by state                             | iid, author, sourceBranch, draft, truncated               |
 | **issues**              | Issue list by state                          | iid, author, labels, truncated                            |
-| **issueDetail**         | Single issue (from create/update)            | iid, webUrl, description, state                           |
+| **issueDetail** | Single issue (from get/create/update) | iid, id, reference, webUrl, description, state, assignees |
 | **notes**               | Comments on issue or MR                      | noteableType, noteableIid, truncated                      |
 | **issueAssignees**      | Assignees of an issue after a set/unassign   | iid, assignees                                            |
 | **issueUnassignResult** | Fan-out unassign result across issues        | username, results, failed                                 |
 | **workItemParent**      | Parent of a work item before/after detaching | previousParent, parent                                    |
 | **workItemType**        | Type of a work item before/after converting  | previousType, type                                        |
 | **issueDiscussions**    | Discussion threads on an issue               | iid, discussions, truncated                               |
+| **issueLinks** | Issues linked to an issue | iid, links (issueLinkId, linkType, id, reference) |
+| **issueLink** | A link created between two issues | issueLinkId, linkType (as GitLab stored it) |
+| **issueLinkDeleted** | A removed issue link | issueLinkId, deleted |
 | **releases**            | Tagged releases                              | tagName, releasedAt, truncated                            |
 | **pipelines**           | CI/CD pipeline runs                          | status, source, ref, truncated                            |
 | **labels**              | Project labels                               | name, color, description                                  |
