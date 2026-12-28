@@ -115,26 +115,26 @@ function createMockGitLabServer(): MockGitLab {
     if (lockMatch) {
       const stateName = decodeURIComponent(lockMatch[1]);
 
-      if (req.method === "GET") {
-        const lockInfo = locks.get(stateName);
-        if (!lockInfo) return new Response(null, { status: 404 });
-        return Response.json(lockInfo);
-      }
-
+      // GitLab has no GET /lock route; POST answers with the held lock.
       if (req.method === "POST") {
-        if (locks.has(stateName)) {
-          return Response.json(locks.get(stateName), { status: 409 });
-        }
-        const lockInfo = await req.json();
-        locks.set(stateName, lockInfo);
-        return Response.json(lockInfo, { status: 200 });
+        const requested = await req.json() as Record<string, string>;
+        const held = locks.get(stateName) as
+          | { ID: string; Who: string; Created: string }
+          | undefined;
+        if (held) return Response.json(held, { status: 409 });
+        const taken = {
+          ID: requested.ID,
+          Who: "mock-user",
+          Created: new Date().toISOString(),
+        };
+        locks.set(stateName, taken);
+        return Response.json(taken, { status: 200 });
       }
 
       if (req.method === "DELETE") {
         const providedInfo = await req.json();
         const existingLock = locks.get(stateName) as { ID: string } | undefined;
-        if (!existingLock) return new Response(null, { status: 404 });
-        if (existingLock.ID !== providedInfo.ID) {
+        if (!existingLock || existingLock.ID !== providedInfo.ID) {
           return new Response(null, { status: 409 });
         }
         locks.delete(stateName);
@@ -579,7 +579,7 @@ Deno.test({
 
         const inspect = findSpan(spans(), "gitlab-datastore lock inspect");
         assertExists(inspect.attributes[Attr.LOCK_HOLDER]);
-        findSpan(spans(), "GitLab getLockInfo");
+        findSpan(spans(), "GitLab lock");
         findSpan(spans(), "gitlab-datastore lock forceRelease");
         // forceRelease on this object's own lock must stop its heartbeat too,
         // or the interval outlives a lock it no longer holds.
