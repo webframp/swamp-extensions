@@ -528,7 +528,7 @@ async function authorizeAction(
 /** Deterministic cross-provider triage policy model. */
 export const model = {
   type: "@webframp/triage",
-  version: "2026.11.29.1",
+  version: "2026.12.25.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.09.08.1",
@@ -577,6 +577,11 @@ export const model = {
     toVersion: "2026.11.29.1",
     description: "No schema changes — dependency/license maintenance bump",
     upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.25.1",
+    description:
+      "Stored data schemas unchanged — method arguments accept the global args swamp passes to methods",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
     target: {
@@ -622,7 +627,7 @@ export const model = {
   methods: {
     parse_target: {
       description: "Parse, canonicalize, and authorize a supported triage URL.",
-      arguments: z.object({ url: z.url() }).strict(),
+      arguments: z.object({ url: z.url() }),
       execute: async ({ url }: { url: string }, context: Context) => {
         const target = parseUrl(
           url,
@@ -644,7 +649,7 @@ export const model = {
     record_context: {
       description:
         "Validate and persist a bounded, sanitized provider context.",
-      arguments: z.object({ context: ContextSchema }).strict(),
+      arguments: z.object({ context: ContextSchema }),
       execute: async (
         { context: payload }: { context: z.infer<typeof ContextSchema> },
         context: Context,
@@ -673,7 +678,7 @@ export const model = {
     record_assessment: {
       description:
         "Validate and persist an assessment bound to the saved source context.",
-      arguments: z.object({ assessment: AssessmentSchema }).strict(),
+      arguments: z.object({ assessment: AssessmentSchema }),
       execute: async (
         { assessment }: { assessment: z.infer<typeof AssessmentSchema> },
         context: Context,
@@ -724,8 +729,7 @@ export const model = {
     build_action_bundle: {
       description:
         "Hash and persist an immutable bundle only for a saved matching assessment.",
-      arguments: z.object({ bundle: BundleSchema.omit({ bundleHash: true }) })
-        .strict(),
+      arguments: z.object({ bundle: BundleSchema.omit({ bundleHash: true }) }),
       execute: async (
         { bundle }: {
           bundle: Omit<z.infer<typeof BundleSchema>, "bundleHash">;
@@ -786,7 +790,7 @@ export const model = {
           durationMs: true,
           collectedBy: true,
         }),
-      }).strict(),
+      }),
       execute: async (
         { binding }: {
           binding: Omit<
@@ -840,7 +844,7 @@ export const model = {
     authorize_github_action: {
       description:
         "Release one persisted Sean-approved GitHub action and no caller-supplied payload.",
-      arguments: z.object({ bundleHash: text, actionId: text }).strict(),
+      arguments: z.object({ bundleHash: text, actionId: text }),
       execute: async (
         args: { bundleHash: string; actionId: string },
         context: Context,
@@ -855,7 +859,7 @@ export const model = {
     authorize_gitlab_review_action: {
       description:
         "Release one persisted Sean-approved GitLab review action and no caller-supplied payload.",
-      arguments: z.object({ bundleHash: text, actionId: text }).strict(),
+      arguments: z.object({ bundleHash: text, actionId: text }),
       execute: async (
         args: { bundleHash: string; actionId: string },
         context: Context,
@@ -870,7 +874,7 @@ export const model = {
     authorize_swamp_club_action: {
       description:
         "Release one persisted Sean-approved Swamp Club ripple and no caller-supplied payload.",
-      arguments: z.object({ bundleHash: text, actionId: text }).strict(),
+      arguments: z.object({ bundleHash: text, actionId: text }),
       execute: async (
         args: { bundleHash: string; actionId: string },
         context: Context,
