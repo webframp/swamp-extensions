@@ -1,10 +1,10 @@
 manifestVersion: 1
 name: "@webframp/swamp-club"
 license: Apache-2.0
-version: "2026.11.20.1"
-description: "Narrow, typed Swamp Club Lab issue intake and approved-ripple adapter."
+version: "2026.12.25.1"
+description: "Narrow, typed Swamp Club Lab issue intake and approved-ripple adapter, plus collective roster, invitation and extension reads and ownership transfer over the Collective API."
 repository: "https://github.com/webframp/swamp-extensions"
-models: [swamp-club/lab.ts]
+models: [swamp-club/lab.ts, swamp-club/collective.ts]
 additionalFiles: [README.md, LICENSE.md]
 platforms: [linux-x86_64, linux-aarch64, darwin-x86_64, darwin-aarch64]
-labels: [swamp-club, lab, triage]
+labels: [swamp-club, lab, triage, collective, membership]
