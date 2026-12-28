@@ -1,0 +1,171 @@
+id: f72a799a-ea2e-4161-a4c4-8402bb097f31
+name: "@webframp/gcp-access-compare"
+description: >-
+  Audit a reference principal and a candidate principal, then write what the
+  candidate lacks and the steps that close the gap. Use it to give a new user
+  the same access as an existing one: the reference is the person whose access
+  to copy. Runs against an @webframp/gcp/access-audit instance named
+  `gcp-access`. Read-only; the steps it recommends are carried out separately,
+  with approval.
+tags: {}
+inputs:
+  properties:
+    reference:
+      type: string
+      description: Principal whose access should be matched, for example your own account.
+    candidate:
+      type: string
+      description: Principal that should end up with the same access.
+    scanDescendantDenies:
+      type: boolean
+      default: false
+      description: >-
+        Also read deny policies on every folder and project under org- and
+        folder-level bindings. Off by default because a large organization
+        needs many reads; without it those deny policies are not read and the
+        deny result is partial.
+    maxDescendants:
+      type: integer
+      default: 2000
+      description: >-
+        Most folders and projects below org- and folder-level bindings whose
+        deny policies the descendant scan reads. Past it the deny result is
+        partial; raise it for an organization with more.
+  required:
+    - reference
+    - candidate
+jobs:
+  - name: compare
+    description: Audit both principals, then diff them.
+    steps:
+      - name: reference-resolve
+        description: Look up the principal in Workspace and record its identity. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: resolve_principal
+          inputs:
+            principal: ${{ inputs.reference }}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: reference-groups
+        description: Collect transitive group memberships. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_groups
+          inputs:
+            principal: ${{ inputs.reference }}
+        dependsOn:
+          - step: reference-resolve
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: reference-workspace-roles
+        description: Collect Workspace admin roles, direct and through groups. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_workspace_roles
+          inputs:
+            principal: ${{ inputs.reference }}
+        dependsOn:
+          - step: reference-groups
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: reference-bindings
+        description: Analyze Google Cloud IAM, role permissions and deny policies. (reference)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_bindings
+          inputs:
+            principal: ${{ inputs.reference }}
+            scanDescendantDenies: ${{ inputs.scanDescendantDenies }}
+            maxDescendants: ${{ inputs.maxDescendants }}
+        dependsOn:
+          - step: reference-workspace-roles
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-resolve
+        description: Look up the principal in Workspace and record its identity. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: resolve_principal
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: reference-bindings
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-groups
+        description: Collect transitive group memberships. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_groups
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: candidate-resolve
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-workspace-roles
+        description: Collect Workspace admin roles, direct and through groups. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_workspace_roles
+          inputs:
+            principal: ${{ inputs.candidate }}
+        dependsOn:
+          - step: candidate-groups
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: candidate-bindings
+        description: Analyze Google Cloud IAM, role permissions and deny policies. (candidate)
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_bindings
+          inputs:
+            principal: ${{ inputs.candidate }}
+            scanDescendantDenies: ${{ inputs.scanDescendantDenies }}
+            maxDescendants: ${{ inputs.maxDescendants }}
+        dependsOn:
+          - step: candidate-workspace-roles
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: diff
+        description: Write what the candidate lacks, grouped by how to fix it.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: diff_principals
+          inputs:
+            reference: ${{ inputs.reference }}
+            candidate: ${{ inputs.candidate }}
+        dependsOn:
+          - step: candidate-bindings
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

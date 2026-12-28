@@ -1,0 +1,96 @@
+id: 2f1d530e-a654-48b8-8d2a-e63979db7623
+name: "@webframp/gcp-access-audit"
+description: >-
+  Snapshot everything one principal can do across Google Workspace and Google
+  Cloud: identity, transitive groups, Workspace admin roles, IAM bindings with
+  the permissions in each role, and applicable deny policies. Runs against an
+  @webframp/gcp/access-audit instance named `gcp-access`. Read-only. Steps run
+  in sequence because they share one model's lock and because the role and
+  deny-policy steps read the groups the earlier step collected.
+tags: {}
+inputs:
+  properties:
+    principal:
+      type: string
+      description: >-
+        User, group or service account email. Prefix with user:, group: or
+        serviceAccount: to skip the lookup that guesses the kind.
+    scanDescendantDenies:
+      type: boolean
+      default: false
+      description: >-
+        Also read deny policies on every folder and project under org- and
+        folder-level bindings. Off by default because a large organization
+        needs many reads; without it those deny policies are not read and the
+        deny result is partial.
+    maxDescendants:
+      type: integer
+      default: 2000
+      description: >-
+        Most folders and projects below org- and folder-level bindings whose
+        deny policies the descendant scan reads. Past it the deny result is
+        partial; raise it for an organization with more.
+  required:
+    - principal
+jobs:
+  - name: audit
+    description: Collect identity, groups, Workspace roles and IAM for the principal.
+    steps:
+      - name: resolve
+        description: Look up the principal in Workspace and record its identity.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: resolve_principal
+          inputs:
+            principal: ${{ inputs.principal }}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: groups
+        description: Collect transitive group memberships.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_groups
+          inputs:
+            principal: ${{ inputs.principal }}
+        dependsOn:
+          - step: resolve
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: workspace-roles
+        description: Collect Workspace admin roles, direct and through groups.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_workspace_roles
+          inputs:
+            principal: ${{ inputs.principal }}
+        dependsOn:
+          - step: groups
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: bindings
+        description: Analyze Google Cloud IAM, role permissions and deny policies.
+        task:
+          type: model_method
+          modelIdOrName: gcp-access
+          methodName: collect_bindings
+          inputs:
+            principal: ${{ inputs.principal }}
+            scanDescendantDenies: ${{ inputs.scanDescendantDenies }}
+            maxDescendants: ${{ inputs.maxDescendants }}
+        dependsOn:
+          - step: workspace-roles
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

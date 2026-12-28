@@ -32,7 +32,7 @@ import {
 /** Extension name, used as the instrumentation scope. */
 const INSTRUMENTATION_NAME = "@webframp/hashicorp-vault";
 /** Kept in step with `version` in manifest.yaml. */
-export const INSTRUMENTATION_VERSION = "2026.11.10.1";
+export const INSTRUMENTATION_VERSION = "2026.12.11.1";
 
 /** Returns the tracer for this extension. No-op unless the host configured a provider. */
 export function getTracer(): Tracer {
@@ -58,6 +58,14 @@ export const Attr = {
   VAULT_LIST_DEPTH: "vault.list_depth",
   /** KV engine version in use, "1" or "2". */
   VAULT_KV_VERSION: "vault.kv_version",
+  /** Auth method a login used, "kubernetes" or "jwt". */
+  VAULT_AUTH_METHOD: "vault.auth_method",
+  /** Mount path of the auth method a login used, e.g. "kubernetes". */
+  VAULT_AUTH_MOUNT: "vault.auth_mount",
+  /** Vault role a login asked for. A role name, never a credential. */
+  VAULT_AUTH_ROLE: "vault.auth_role",
+  /** True when a 403 made a request log in again and retry. */
+  VAULT_AUTH_RELOGIN: "vault.auth_relogin",
   RPC_SYSTEM: "rpc.system",
   RPC_SERVICE: "rpc.service",
   RPC_METHOD: "rpc.method",
