@@ -1,0 +1,49 @@
+manifestVersion: 1
+name: "@webframp/stagecraft/gitlab-tracker"
+license: Apache-2.0
+version: "2026.12.20.1"
+description: |
+  A tracker for stagecraft (`@swamp/stagecraft`) that keeps work items as
+  GitLab issues in one project, so every stage move, finding and decision is
+  an issue comment, label or link that requesters, reviewers and agents can
+  read and answer in GitLab.
+
+  It meets the stagecraft tracker contract, version 1: `describe` and
+  `operate`, behind a `@swamp/stagecraft/publisher`. Every GitLab call runs
+  through a `@webframp/gitlab` instance (`context.runModel`); the tracker
+  holds the host and token and hands them to each call.
+
+  ## Operations
+
+  - fetch_issue (by stable id `issue-<global id>`, or display id
+    `group/project#12`, `project#12`, `#12`, `12`), create, comment,
+    set_status (scoped status labels plus open/closed state), relate,
+    unrelate, and assign (GitLab assignees).
+  - Relations: related_to and blocked_by are GitLab issue links (relates_to,
+    is_blocked_by); parent_of and duplicate_of, which GitLab Free has no link
+    for, are relates_to links typed by a record the tracker keeps per link.
+    The tracker enforces every stagecraft relation rule itself, within one
+    instance's link records. A linked pair keeps its GitLab link; new
+    relations on it go into the record, so none is lost to a failed remake.
+  - Comment and description lines starting with `/` are escaped, so GitLab
+    runs no quick action from them.
+  - No history (post_entry, set_type) and no pull request links.
+repository: "https://github.com/webframp/swamp-extensions"
+models:
+  - gitlab_tracker.ts
+dependencies:
+  - "@webframp/gitlab@2026.12.20.1"
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+additionalFiles:
+  - README.md
+  - LICENSE.md
+labels:
+  - stagecraft
+  - gitlab
+  - issues
+  - tracker
+  - workflow
