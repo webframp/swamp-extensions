@@ -1,3 +1,14 @@
+## 2026.12.25.1
+
+**Fixed:** Every method failed on current swamp with
+`Unrecognized keys: "allowedTargets", "reviewPolicy", "verificationProfiles"`.
+Swamp passes a behavior's global arguments into each method's arguments, and
+all eight methods used strict argument schemas that rejected them. The
+top-level method argument schemas now accept those keys and drop them. Nested
+argument objects, resource schemas and global arguments stay strict.
+
+**Upgrade note:** Identity upgrade; stored data schemas are unchanged.
+
 ## 2026.11.29.1
 
 **Changed:** Bump @webframp/swamp-club 2026.11.03.1 → 2026.11.20.1
