@@ -39,6 +39,10 @@ Deno.test("compliance model: has required resources", () => {
   assertExists(model.resources.groupMembers);
   assertExists(model.resources.effectiveSettings);
   assertExists(model.resources.securityPosture);
+  assertExists(model.resources.artifacts);
+  assertExists(model.resources.artifactDownloads);
+  assertExists(model.resources.chatArtifacts);
+  assertExists(model.files.artifactContent);
 });
 
 Deno.test("compliance model: has required methods", () => {
@@ -52,6 +56,9 @@ Deno.test("compliance model: has required methods", () => {
   assertExists(model.methods.sync_effective_settings);
   assertExists(model.methods.sync_security_posture);
   assertExists(model.methods.sync_directory);
+  assertExists(model.methods.list_artifacts);
+  assertExists(model.methods.download_artifacts);
+  assertExists(model.methods.list_chat_artifacts);
 });
 
 Deno.test("compliance model: all resources have lifetime and gc", () => {
@@ -2217,5 +2224,1043 @@ Deno.test({
       uninstall();
       await server.shutdown();
     }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Artifacts
+// ---------------------------------------------------------------------------
+
+type ArtHandler = (req: Request) => Response | Promise<Response>;
+
+async function withServer(
+  handler: ArtHandler,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const server = Deno.serve({ port: 0, onListen() {} }, handler);
+  const addr = server.addr as Deno.NetAddr;
+  const uninstall = installFetchMock(`http://localhost:${addr.port}`);
+  try {
+    await fn();
+  } finally {
+    uninstall();
+    await server.shutdown();
+  }
+}
+
+function artifactCtx(globalArgs: Record<string, unknown> = {}) {
+  return createModelTestContext({
+    globalArgs: { complianceKey: "sk-ant-api01-test", ...globalArgs },
+    definition: {
+      id: "test-id",
+      name: "test-compliance",
+      version: 1,
+      tags: {},
+    },
+  });
+}
+
+type ListCtx = Parameters<typeof model.methods.list_artifacts.execute>[1];
+type DlCtx = Parameters<typeof model.methods.download_artifacts.execute>[1];
+
+const ART = (
+  id: string,
+  readMode: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  id,
+  name: `Design ${id}`,
+  artifact_type: "design",
+  organization_uuid: MOCK_ORG.uuid,
+  owner_user_id: "user_01designer",
+  user: { id: "user_01designer", email_address: "designer@example.com" },
+  read_mode: readMode,
+  published_version_id: "1741803761-9f3a",
+  updated_at: "2026-12-01T00:00:00Z",
+  versions: [{
+    id: "1741803761-9f3a",
+    created_at: "2026-12-01T00:00:00Z",
+    name: "v1",
+  }],
+  ...extra,
+});
+
+Deno.test({
+  name:
+    "list_artifacts: resolves an email, follows next_page across empty pages, flags sharing",
+  sanitizeResources: false,
+  fn: async () => {
+    const seen: URL[] = [];
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/organizations") {
+        return Response.json({ data: [MOCK_ORG], has_more: false });
+      }
+      if (url.pathname.endsWith("/users")) {
+        return Response.json({
+          data: [{ id: "user_01designer", email: "Designer@Example.com" }],
+          has_more: false,
+        });
+      }
+      if (url.pathname === "/v1/compliance/apps/code/artifacts") {
+        seen.push(url);
+        const page = url.searchParams.get("page");
+        if (!page) {
+          return Response.json({
+            data: [ART("cart_01a", "owner")],
+            has_more: true,
+            next_page: "p2",
+          });
+        }
+        if (page === "p2") {
+          // An empty page with a token: keep going.
+          return Response.json({ data: [], has_more: true, next_page: "p3" });
+        }
+        return Response.json({
+          data: [
+            ART("cart_01b", "users"),
+            ART("cart_01a", "owner"),
+            ART("cart_01c", "mystery"),
+          ],
+          has_more: false,
+          next_page: null,
+        });
+      }
+      return new Response("nf", { status: 404 });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_artifacts.execute(
+        { users: "designer@example.com" },
+        context as unknown as ListCtx,
+      );
+      assertEquals(seen.length, 3);
+      assertEquals(seen[0].searchParams.getAll("user_ids[]"), [
+        "user_01designer",
+      ]);
+      assertEquals(seen[0].searchParams.get("limit"), "100");
+      const [r] = getWrittenResources();
+      assertEquals(r.specName, "artifacts");
+      assertEquals(r.name, "artifacts-user_01designer");
+      const d = r.data as {
+        artifacts: {
+          id: string;
+          shared: boolean;
+          owner_email: string | null;
+        }[];
+        count: number;
+        shared_count: number;
+        has_more: boolean;
+      };
+      assertEquals(d.artifacts.map((a) => a.id), [
+        "cart_01a",
+        "cart_01b",
+        "cart_01c",
+      ]);
+      assertEquals(d.artifacts.map((a) => a.shared), [false, true, false]);
+      assertEquals(d.artifacts[0].owner_email, "designer@example.com");
+      assertEquals(d.count, 3);
+      assertEquals(d.shared_count, 1);
+      assertEquals(d.has_more, false);
+    });
+  },
+});
+
+Deno.test({
+  name: "list_artifacts: unknown email throws instead of listing everyone",
+  sanitizeResources: false,
+  fn: async () => {
+    let listed = false;
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/organizations") {
+        return Response.json({ data: [MOCK_ORG], has_more: false });
+      }
+      if (url.pathname.endsWith("/users")) {
+        return Response.json({
+          data: [{ id: "user_01x", email: "x@example.com" }],
+          has_more: false,
+        });
+      }
+      listed = true;
+      return Response.json({ data: [], has_more: false });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await assertRejects(
+        () =>
+          model.methods.list_artifacts.execute(
+            { users: "nobody@example.com" },
+            context as unknown as ListCtx,
+          ),
+        Error,
+        "No directory user has email nobody@example.com",
+      );
+      assertEquals(listed, false);
+      assertEquals(getWrittenResources().length, 0);
+    });
+  },
+});
+
+Deno.test("list_artifacts: rejects a value that is neither ID nor email", async () => {
+  const { context } = artifactCtx();
+  await assertRejects(
+    () =>
+      model.methods.list_artifacts.execute(
+        { users: "fanaya" },
+        context as unknown as ListCtx,
+      ),
+    Error,
+    "neither a user_... ID nor an email",
+  );
+});
+
+Deno.test({
+  name: "list_artifacts: page cap reports has_more and passes updated_at range",
+  sanitizeResources: false,
+  fn: async () => {
+    const seen: URL[] = [];
+    await withServer((req) => {
+      const url = new URL(req.url);
+      seen.push(url);
+      return Response.json({
+        data: [ART(`cart_0${seen.length}`, "org")],
+        has_more: true,
+        next_page: `p${seen.length + 1}`,
+      });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx({
+        orgId: MOCK_ORG.uuid,
+      });
+      await model.methods.list_artifacts.execute(
+        {
+          users: "user_01designer",
+          max_pages: "2",
+          updated_since: "2026-01-01",
+        },
+        context as unknown as ListCtx,
+      );
+      assertEquals(seen.length, 2);
+      assertEquals(
+        seen[0].searchParams.get("updated_at.gte"),
+        "2026-01-01T00:00:00.000Z",
+      );
+      assertEquals(seen[0].searchParams.getAll("organization_ids[]"), [
+        MOCK_ORG.uuid,
+      ]);
+      const d = getWrittenResources()[0].data as {
+        has_more: boolean;
+        count: number;
+      };
+      assertEquals(d.has_more, true);
+      assertEquals(d.count, 2);
+    });
+  },
+});
+
+async function md5b64(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const { crypto } = await import("jsr:@std/crypto@1.0.5");
+  const d = new Uint8Array(await crypto.subtle.digest("MD5", bytes));
+  return btoa(String.fromCharCode(...d));
+}
+
+Deno.test({
+  name:
+    "download_artifacts: stores verified content, records a mismatch as failed, keeps going",
+  sanitizeResources: false,
+  fn: async () => {
+    const good = new TextEncoder().encode("PK-zip-bytes");
+    const goodMd5 = await md5b64(good);
+    const seen: URL[] = [];
+    await withServer((req) => {
+      const url = new URL(req.url);
+      seen.push(url);
+      if (
+        url.pathname ===
+          "/v1/compliance/apps/code/artifacts/cart_01good/content"
+      ) {
+        return new Response(good, {
+          headers: {
+            "content-type": "application/zip",
+            "content-md5": goodMd5,
+            "content-disposition": `attachment; filename="Landing page.zip"`,
+          },
+        });
+      }
+      if (
+        url.pathname === "/v1/compliance/apps/code/artifacts/cart_01bad/content"
+      ) {
+        return new Response(good, {
+          headers: { "content-md5": "AAAAAAAAAAAAAAAAAAAAAA==" },
+        });
+      }
+      return Response.json({ error: { type: "not_found_error" } }, {
+        status: 404,
+      });
+    }, async () => {
+      const { context, getWrittenResources, getWrittenFiles } = artifactCtx();
+      await model.methods.download_artifacts.execute(
+        { artifact_ids: "cart_01good, cart_01bad,cart_01gone,cart_01good" },
+        context as unknown as DlCtx,
+      );
+      assertEquals(seen.length, 3); // duplicates collapse
+      assertEquals(seen[0].searchParams.get("multi_file_format"), "zip");
+      const files = getWrittenFiles();
+      assertEquals(files.length, 1);
+      assertEquals(files[0].name, "content-cart_01good");
+      assertEquals(new TextDecoder().decode(files[0].content), "PK-zip-bytes");
+      const r = getWrittenResources().find((x) =>
+        x.specName === "artifactDownloads"
+      )!;
+      const d = r.data as {
+        downloads: {
+          artifact_id: string;
+          status: string;
+          filename: string | null;
+          md5_verified: boolean | null;
+          error: string | null;
+        }[];
+        downloaded: number;
+        failed: number;
+      };
+      assertEquals(d.downloaded, 1);
+      assertEquals(d.failed, 2);
+      assertEquals(d.downloads[0].filename, "Landing page.zip");
+      assertEquals(d.downloads[0].md5_verified, true);
+      assertEquals(d.downloads[1].status, "failed");
+      assertEquals(
+        d.downloads[1].error,
+        "Content-MD5 does not match the bytes received",
+      );
+      assertEquals(d.downloads[2].error?.includes("404"), true);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "download_artifacts: throws when nothing downloads, after recording why",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer(
+      () =>
+        Response.json({ error: { type: "multi_file_unavailable" } }, {
+          status: 422,
+        }),
+      async () => {
+        const { context, getWrittenResources, getWrittenFiles } = artifactCtx();
+        await assertRejects(
+          () =>
+            model.methods.download_artifacts.execute(
+              { artifact_ids: "cart_01a", format: "raw" },
+              context as unknown as DlCtx,
+            ),
+          Error,
+          "No artifact downloaded",
+        );
+        assertEquals(getWrittenFiles().length, 0);
+        const d = getWrittenResources()[0].data as {
+          failed: number;
+          format: string;
+        };
+        assertEquals(d.failed, 1);
+        assertEquals(d.format, "raw");
+      },
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "download_artifacts: a version_id hits the versions path without zip for raw",
+  sanitizeResources: false,
+  fn: async () => {
+    const seen: URL[] = [];
+    await withServer((req) => {
+      seen.push(new URL(req.url));
+      return new Response("<html></html>", {
+        headers: { "content-type": "text/html" },
+      });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.download_artifacts.execute(
+        {
+          artifact_ids: "cart_01a",
+          version_id: "1741803761-9f3a",
+          format: "raw",
+        },
+        context as unknown as DlCtx,
+      );
+      assertEquals(
+        seen[0].pathname,
+        "/v1/compliance/apps/code/artifacts/cart_01a/versions/1741803761-9f3a",
+      );
+      assertEquals(seen[0].searchParams.has("multi_file_format"), false);
+      const d = getWrittenResources()[0].data as {
+        downloads: { md5_verified: boolean | null; content_type: string }[];
+      };
+      assertEquals(d.downloads[0].md5_verified, null);
+      assertEquals(d.downloads[0].content_type, "text/html");
+    });
+  },
+});
+
+Deno.test("download_artifacts: argument guards", async () => {
+  const { context } = artifactCtx();
+  const run = (args: Record<string, string>) =>
+    model.methods.download_artifacts.execute(
+      args as { artifact_ids: string },
+      context as unknown as DlCtx,
+    );
+  await assertRejects(
+    () => run({ artifact_ids: " , " }),
+    Error,
+    "artifact_ids is empty",
+  );
+  await assertRejects(
+    () => run({ artifact_ids: "../etc" }),
+    Error,
+    "must be cart_",
+  );
+  await assertRejects(
+    () => run({ artifact_ids: "cart_01a,cart_01b", version_id: "v1" }),
+    Error,
+    "exactly one cart_... artifact_id",
+  );
+  await assertRejects(
+    () => run({ artifact_ids: "cart_01a", version_id: "../x" }),
+    Error,
+    "unexpected characters",
+  );
+  const many = Array.from({ length: 51 }, (_, i) => `cart_0${i}`).join(",");
+  await assertRejects(() => run({ artifact_ids: many }), Error, "at most 50");
+});
+
+type ChatCtx = Parameters<typeof model.methods.list_chat_artifacts.execute>[1];
+
+Deno.test({
+  name:
+    "list_chat_artifacts: pages chats and messages, keeps every version once, notes deleted chats",
+  sanitizeResources: false,
+  fn: async () => {
+    const seen: URL[] = [];
+    await withServer((req) => {
+      const url = new URL(req.url);
+      seen.push(url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        if (!url.searchParams.get("after_id")) {
+          return Response.json({
+            data: [{
+              id: "claude_chat_01a",
+              name: "Landing ideas",
+              deleted_at: null,
+              user: { id: "user_01designer" },
+            }],
+            has_more: true,
+            last_id: "claude_chat_01a",
+          });
+        }
+        return Response.json({
+          data: [
+            {
+              id: "claude_chat_01b",
+              name: "",
+              deleted_at: "2026-11-01T00:00:00Z",
+              user: { id: "user_01designer" },
+            },
+            {
+              id: "claude_chat_01c",
+              name: "No artifacts",
+              deleted_at: null,
+              user: null,
+            },
+          ],
+          has_more: false,
+          last_id: "claude_chat_01c",
+        });
+      }
+      if (
+        url.pathname === "/v1/compliance/apps/chats/claude_chat_01a/messages"
+      ) {
+        if (!url.searchParams.get("after_id")) {
+          return Response.json({
+            chat_messages: [
+              {
+                id: "msg_1",
+                created_at: "2026-10-01T00:00:00Z",
+                artifacts: [{
+                  id: "claude_artifact_01x",
+                  version_id: "claude_artifact_version_01v1",
+                  title: "Hero",
+                  artifact_type: "text/html",
+                }],
+              },
+              {
+                id: "msg_2",
+                created_at: "2026-10-02T00:00:00Z",
+                artifacts: null,
+              },
+            ],
+            has_more: true,
+            last_id: "msg_2",
+          });
+        }
+        return Response.json({
+          chat_messages: [
+            {
+              id: "msg_3",
+              created_at: "2026-10-03T00:00:00Z",
+              artifacts: [
+                {
+                  id: "claude_artifact_01x",
+                  version_id: "claude_artifact_version_01v2",
+                  title: "Hero v2",
+                  artifact_type: "text/html",
+                },
+                {
+                  id: "claude_artifact_01x",
+                  version_id: "claude_artifact_version_01v2",
+                  title: "Hero v2",
+                  artifact_type: "text/html",
+                },
+                { id: "", version_id: "bad" },
+              ],
+            },
+          ],
+          has_more: false,
+          last_id: "msg_3",
+        });
+      }
+      if (
+        url.pathname === "/v1/compliance/apps/chats/claude_chat_01b/messages"
+      ) {
+        return Response.json({
+          chat_messages: [{
+            id: "msg_9",
+            created_at: "2026-10-05T00:00:00Z",
+            artifacts: [{
+              id: "claude_artifact_01y",
+              version_id: "claude_artifact_version_01w",
+              title: null,
+              artifact_type: "text/markdown",
+            }],
+          }],
+          has_more: false,
+        });
+      }
+      return Response.json({ chat_messages: [], has_more: false });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_chat_artifacts.execute(
+        { users: "user_01designer", created_since: "2026-07-01" },
+        context as unknown as ChatCtx,
+      );
+      const first = seen.find((u) =>
+        u.pathname === "/v1/compliance/apps/chats"
+      )!;
+      assertEquals(first.searchParams.getAll("user_ids[]"), [
+        "user_01designer",
+      ]);
+      assertEquals(
+        first.searchParams.get("created_at.gte"),
+        "2026-07-01T00:00:00.000Z",
+      );
+      const [r] = getWrittenResources();
+      assertEquals(r.specName, "chatArtifacts");
+      // A time filter keys the instance so it never replaces the full list.
+      assertEquals(
+        r.name.startsWith("chat-artifacts-user_01designer-filtered-"),
+        true,
+      );
+      const d = r.data as {
+        artifacts: {
+          id: string;
+          title: string | null;
+          latest_version_id: string;
+          chat_deleted_at: string | null;
+          versions: { version_id: string; message_id: string }[];
+        }[];
+        count: number;
+        chats_scanned: number;
+        chats_with_artifacts: number;
+        has_more: boolean;
+      };
+      assertEquals(d.chats_scanned, 3);
+      assertEquals(d.chats_with_artifacts, 2);
+      assertEquals(d.count, 2);
+      assertEquals(d.has_more, false);
+      // Newest first.
+      assertEquals(d.artifacts.map((a) => a.id), [
+        "claude_artifact_01y",
+        "claude_artifact_01x",
+      ]);
+      assertEquals(d.artifacts[0].chat_deleted_at, "2026-11-01T00:00:00Z");
+      const x = d.artifacts[1];
+      assertEquals(x.title, "Hero v2");
+      assertEquals(x.latest_version_id, "claude_artifact_version_01v2");
+      assertEquals(x.versions.map((v) => v.message_id), ["msg_1", "msg_3"]);
+    });
+  },
+});
+
+Deno.test("list_chat_artifacts: more than 10 users is refused", async () => {
+  const { context } = artifactCtx();
+  const users = Array.from({ length: 11 }, (_, i) => `user_0${i}`).join(",");
+  await assertRejects(
+    () =>
+      model.methods.list_chat_artifacts.execute(
+        { users },
+        context as unknown as ChatCtx,
+      ),
+    Error,
+    "at most 10",
+  );
+});
+
+Deno.test({
+  name: "list_chat_artifacts: a max_chats cap reports has_more",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        return Response.json({
+          data: [{ id: "claude_chat_01a" }, { id: "claude_chat_01b" }],
+          has_more: true,
+          last_id: "claude_chat_01b",
+        });
+      }
+      return Response.json({ chat_messages: [], has_more: false });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_chat_artifacts.execute(
+        { users: "user_01designer", max_chats: "1" },
+        context as unknown as ChatCtx,
+      );
+      const d = getWrittenResources()[0].data as {
+        chats_scanned: number;
+        has_more: boolean;
+      };
+      assertEquals(d.chats_scanned, 1);
+      assertEquals(d.has_more, true);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "download_artifacts: a chat artifact version reads the apps artifacts content path without zip",
+  sanitizeResources: false,
+  fn: async () => {
+    const seen: URL[] = [];
+    await withServer((req) => {
+      seen.push(new URL(req.url));
+      return Response.json({
+        id: "claude_artifact_version_01v",
+        title: "Hero",
+        artifact_type: "text/html",
+        content: "<p>hi</p>",
+      });
+    }, async () => {
+      const { context, getWrittenFiles } = artifactCtx();
+      await model.methods.download_artifacts.execute(
+        { artifact_ids: "claude_artifact_version_01v" },
+        context as unknown as DlCtx,
+      );
+      assertEquals(
+        seen[0].pathname,
+        "/v1/compliance/apps/artifacts/claude_artifact_version_01v/content",
+      );
+      assertEquals(seen[0].searchParams.has("multi_file_format"), false);
+      assertEquals(
+        getWrittenFiles()[0].name,
+        "content-claude_artifact_version_01v",
+      );
+    });
+  },
+});
+
+Deno.test({
+  name: "list_artifacts: a time-filtered run uses its own instance name",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer(
+      () => Response.json({ data: [], has_more: false }),
+      async () => {
+        const { context, getWrittenResources } = artifactCtx();
+        await model.methods.list_artifacts.execute(
+          { users: "user_01designer" },
+          context as unknown as ListCtx,
+        );
+        await model.methods.list_artifacts.execute(
+          { users: "user_01designer", updated_since: "2026-12-30" },
+          context as unknown as ListCtx,
+        );
+        const names = getWrittenResources().map((r) => r.name);
+        assertEquals(names[0], "artifacts-user_01designer");
+        assertEquals(
+          names[1].startsWith("artifacts-user_01designer-filtered-"),
+          true,
+        );
+      },
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "download_artifacts: asks for identity encoding and tolerates an encoded response",
+  sanitizeResources: false,
+  fn: async () => {
+    const body = new TextEncoder().encode("x".repeat(6000));
+    const gz = new Uint8Array(
+      await new Response(
+        new Blob([body]).stream().pipeThrough(new CompressionStream("gzip")),
+      ).arrayBuffer(),
+    );
+    const gzMd5 = await md5b64(gz);
+    let acceptEncoding: string | null = null;
+    await withServer((req) => {
+      acceptEncoding = req.headers.get("accept-encoding");
+      // A server that compresses anyway, with the encoded length and an MD5
+      // of the encoded bytes, as RFC 1864 defines it.
+      return new Response(gz, {
+        headers: {
+          "content-encoding": "gzip",
+          "content-length": String(gz.byteLength),
+          "content-md5": gzMd5,
+          "content-type": "text/html",
+        },
+      });
+    }, async () => {
+      const { context, getWrittenResources, getWrittenFiles } = artifactCtx();
+      await model.methods.download_artifacts.execute(
+        { artifact_ids: "cart_01a" },
+        context as unknown as DlCtx,
+      );
+      assertEquals(acceptEncoding, "identity");
+      assertEquals(getWrittenFiles()[0].content.byteLength, 6000);
+      const d = getWrittenResources()[0].data as {
+        downloads: {
+          status: string;
+          md5_verified: boolean | null;
+          size_bytes: number;
+        }[];
+      };
+      assertEquals(d.downloads[0].status, "downloaded");
+      assertEquals(d.downloads[0].md5_verified, true);
+      assertEquals(d.downloads[0].size_bytes, 6000);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "download_artifacts: a short body against Content-Length is recorded as failed",
+  sanitizeResources: false,
+  fn: async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response("abc", { headers: { "content-length": "10" } }),
+      );
+    try {
+      const { context, getWrittenResources } = artifactCtx();
+      await assertRejects(
+        () =>
+          model.methods.download_artifacts.execute(
+            { artifact_ids: "cart_01a" },
+            context as unknown as DlCtx,
+          ),
+        Error,
+        "No artifact downloaded",
+      );
+      const d = getWrittenResources()[0].data as {
+        downloads: { error: string }[];
+      };
+      assertEquals(
+        d.downloads[0].error,
+        "received 3 bytes, Content-Length said 10",
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  },
+});
+
+Deno.test({
+  name: "download_artifacts: a version download gets its own data name",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer(() => new Response("v"), async () => {
+      const { context, getWrittenFiles } = artifactCtx();
+      await model.methods.download_artifacts.execute(
+        { artifact_ids: "cart_01a", version_id: "1741803761-9f3a" },
+        context as unknown as DlCtx,
+      );
+      assertEquals(
+        getWrittenFiles()[0].name,
+        "content-cart_01a-v-1741803761-9f3a",
+      );
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "list_chat_artifacts: an unreadable chat is recorded and the rest still written",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        return Response.json({
+          data: [{ id: "claude_chat_01bad" }, { id: "claude_chat_01ok" }],
+          has_more: false,
+        });
+      }
+      if (url.pathname.includes("claude_chat_01bad")) {
+        return new Response("upstream", { status: 502 });
+      }
+      // No last_id: paging falls back to the last message's id.
+      if (!url.searchParams.get("after_id")) {
+        return Response.json({
+          chat_messages: [{
+            id: "msg_1",
+            artifacts: [{
+              id: "claude_artifact_01a",
+              version_id: "claude_artifact_version_01a",
+            }],
+          }],
+          has_more: true,
+        });
+      }
+      assertEquals(url.searchParams.get("after_id"), "msg_1");
+      return Response.json({
+        chat_messages: [{
+          id: "msg_2",
+          artifacts: [{
+            id: "claude_artifact_01b",
+            version_id: "claude_artifact_version_01b",
+          }],
+        }],
+        has_more: false,
+      });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_chat_artifacts.execute(
+        { users: "user_01designer" },
+        context as unknown as ChatCtx,
+      );
+      const d = getWrittenResources()[0].data as {
+        count: number;
+        has_more: boolean;
+        chats_failed: { chat_id: string; error: string }[];
+      };
+      assertEquals(d.count, 2);
+      assertEquals(d.has_more, true);
+      assertEquals(d.chats_failed.map((f) => f.chat_id), ["claude_chat_01bad"]);
+      assertEquals(d.chats_failed[0].error.includes("502"), true);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "list_chat_artifacts: throws when no chat can be read, and an exact page is not has_more",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        return Response.json({
+          data: [{ id: "claude_chat_01a" }],
+          has_more: false,
+        });
+      }
+      return new Response("boom", { status: 500 });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await assertRejects(
+        () =>
+          model.methods.list_chat_artifacts.execute(
+            { users: "user_01designer", max_chats: "1" },
+            context as unknown as ChatCtx,
+          ),
+        Error,
+        "Could not read any of 1 chat(s)",
+      );
+      assertEquals(getWrittenResources().length, 0);
+    });
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        return Response.json({
+          data: [{ id: "claude_chat_01a" }],
+          has_more: false,
+        });
+      }
+      return Response.json({ chat_messages: [], has_more: false });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_chat_artifacts.execute(
+        { users: "user_01designer", max_chats: "1" },
+        context as unknown as ChatCtx,
+      );
+      const d = getWrittenResources()[0].data as { has_more: boolean };
+      assertEquals(d.has_more, false);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "list_artifacts: unknown email error points departed users to their user ID",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/organizations") {
+        return Response.json({ data: [MOCK_ORG], has_more: false });
+      }
+      return Response.json({ data: [], has_more: false });
+    }, async () => {
+      const { context } = artifactCtx();
+      await assertRejects(
+        () =>
+          model.methods.list_artifacts.execute(
+            { users: "gone@example.com" },
+            context as unknown as ListCtx,
+          ),
+        Error,
+        "pass their user_... ID instead",
+      );
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "download_artifacts: an unsupported Content-Encoding is recorded as failed",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer(
+      () => new Response("x", { headers: { "content-encoding": "br" } }),
+      async () => {
+        const { context, getWrittenResources } = artifactCtx();
+        await assertRejects(
+          () =>
+            model.methods.download_artifacts.execute(
+              { artifact_ids: "cart_01a" },
+              context as unknown as DlCtx,
+            ),
+          Error,
+          "No artifact downloaded",
+        );
+        const d = getWrittenResources()[0].data as {
+          downloads: { error: string }[];
+        };
+        assertEquals(d.downloads[0].error, "unsupported Content-Encoding br");
+      },
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "list_chat_artifacts: a cycling chat cursor stops and is flagged; repeated chats are read once",
+  sanitizeResources: false,
+  fn: async () => {
+    let chatPages = 0;
+    const messageReads: string[] = [];
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        chatPages++;
+        const n = chatPages;
+        return Response.json({
+          data: n <= 2 ? [{ id: "claude_chat_01same" }] : [],
+          has_more: true,
+          last_id: n % 2 === 0 ? "claude_chat_A" : "claude_chat_B",
+        });
+      }
+      messageReads.push(url.pathname);
+      return Response.json({ chat_messages: [], has_more: false });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_chat_artifacts.execute(
+        { users: "user_01designer" },
+        context as unknown as ChatCtx,
+      );
+      assertEquals(chatPages <= 4, true);
+      assertEquals(messageReads.length, 1);
+      const d = getWrittenResources()[0].data as {
+        has_more: boolean;
+        chats_scanned: number;
+      };
+      assertEquals(d.has_more, true);
+      assertEquals(d.chats_scanned, 1);
+    });
+  },
+});
+
+Deno.test({
+  name:
+    "list_chat_artifacts: versions are ordered by time even when messages arrive newest first",
+  sanitizeResources: false,
+  fn: async () => {
+    await withServer((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/compliance/apps/chats") {
+        return Response.json({
+          data: [{ id: "claude_chat_01a", user_id: "user_01top" }],
+          has_more: false,
+        });
+      }
+      return Response.json({
+        chat_messages: [
+          {
+            id: "m2",
+            created_at: "2026-10-02T00:00:00Z",
+            artifacts: [{
+              id: "claude_artifact_01x",
+              version_id: "claude_artifact_version_01new",
+              title: "New",
+            }],
+          },
+          {
+            id: "m1",
+            created_at: "2026-10-01T00:00:00Z",
+            artifacts: [{
+              id: "claude_artifact_01x",
+              version_id: "claude_artifact_version_01old",
+              title: "Old",
+            }],
+          },
+        ],
+        has_more: false,
+      });
+    }, async () => {
+      const { context, getWrittenResources } = artifactCtx();
+      await model.methods.list_chat_artifacts.execute(
+        { users: "user_01designer" },
+        context as unknown as ChatCtx,
+      );
+      const a = (getWrittenResources()[0].data as {
+        artifacts: {
+          latest_version_id: string;
+          title: string;
+          owner_user_id: string;
+          first_seen_at: string;
+          versions: { version_id: string }[];
+        }[];
+      }).artifacts[0];
+      assertEquals(a.versions.map((v) => v.version_id), [
+        "claude_artifact_version_01old",
+        "claude_artifact_version_01new",
+      ]);
+      assertEquals(a.latest_version_id, "claude_artifact_version_01new");
+      assertEquals(a.title, "New");
+      assertEquals(a.first_seen_at, "2026-10-01T00:00:00Z");
+      assertEquals(a.owner_user_id, "user_01top");
+    });
   },
 });

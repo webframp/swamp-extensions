@@ -13,6 +13,7 @@
 // deno-lint-ignore-file no-explicit-any
 
 import { z } from "npm:zod@4.6.7";
+import { crypto as stdCrypto } from "jsr:@std/crypto@1.0.5";
 
 const EXTENSION_NAME = "@webframp/anthropic/compliance";
 
@@ -316,6 +317,177 @@ const SecurityPostureSchema = z.object({
   ),
 });
 
+// --- Artifacts ---
+
+const ArtifactVersionSchema = z.object({
+  id: z.string().describe("Opaque version identifier"),
+  created_at: z.string().nullable().describe(
+    "ISO 8601 timestamp the version was created",
+  ),
+  name: z.string().nullable().describe("Artifact name at this version"),
+});
+
+const ArtifactSchema = z.object({
+  id: z.string().describe("Artifact ID (cart_...)"),
+  name: z.string().describe("Artifact name (its title)"),
+  artifact_type: z.string().nullable().describe(
+    "Artifact type, e.g. html, design, doc, sheet",
+  ),
+  owner_user_id: z.string().nullable().describe(
+    "Owning user ID; null for artifacts published by an agent session",
+  ),
+  owner_email: z.string().nullable().describe("Owning user's email, if known"),
+  read_mode: z.string().nullable().describe(
+    "Who can read it: owner (private), users (a named set), org, or public; read unknown values as not shared",
+  ),
+  shared: z.boolean().describe(
+    "True when read_mode is users, org, or public",
+  ),
+  organization_uuid: z.string().nullable().describe(
+    "Organization the artifact belongs to",
+  ),
+  published_version_id: z.string().nullable().describe(
+    "Version currently published; null for Claude Docs and Sheets",
+  ),
+  updated_at: z.string().nullable().describe(
+    "Last update; null for artifacts older than the field. Sharing changes do not move it",
+  ),
+  versions: z.array(ArtifactVersionSchema).describe(
+    "Recent versions (about 20 at most); empty for Docs and Sheets",
+  ),
+});
+
+const ArtifactListSchema = z.object({
+  artifacts: z.array(ArtifactSchema).describe("Artifacts matching the filters"),
+  count: z.number().describe("Number of artifacts returned"),
+  shared_count: z.number().describe(
+    "Artifacts readable by anyone but the owner",
+  ),
+  has_more: z.boolean().describe(
+    "True when the page cap stopped the listing before the API ran out",
+  ),
+  pages: z.number().describe("Number of API pages fetched"),
+  filters: z.object({
+    user_ids: z.array(z.string()),
+    updated_since: z.string().nullable(),
+    updated_until: z.string().nullable(),
+  }).describe("Filters that produced this list"),
+  fetchedAt: z.string().describe(
+    "ISO 8601 timestamp when the list was fetched",
+  ),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const ChatArtifactVersionSchema = z.object({
+  version_id: z.string().describe(
+    "Chat artifact version ID (claude_artifact_version_...); pass to download_artifacts",
+  ),
+  message_id: z.string().describe("Chat message that produced this version"),
+  created_at: z.string().nullable().describe("When that message was created"),
+  title: z.string().nullable().describe("Artifact title at this version"),
+});
+
+const ChatArtifactSchema = z.object({
+  id: z.string().describe("Chat artifact ID (claude_artifact_...)"),
+  title: z.string().nullable().describe("Title at the latest version"),
+  artifact_type: z.string().nullable().describe(
+    "MIME-like type, e.g. text/html, application/vnd.ant.react, text/markdown",
+  ),
+  chat_id: z.string().describe("Chat the artifact was generated in"),
+  chat_name: z.string().describe("Chat name; empty when the chat is deleted"),
+  chat_deleted_at: z.string().nullable().describe(
+    "When the chat was deleted, if it was",
+  ),
+  owner_user_id: z.string().nullable().describe("Chat owner's user ID"),
+  latest_version_id: z.string().describe("Newest version ID seen"),
+  first_seen_at: z.string().nullable().describe(
+    "Creation time of the first version",
+  ),
+  last_seen_at: z.string().nullable().describe(
+    "Creation time of the newest version",
+  ),
+  versions: z.array(ChatArtifactVersionSchema).describe(
+    "Every version seen, oldest first",
+  ),
+});
+
+const ChatArtifactListSchema = z.object({
+  artifacts: z.array(ChatArtifactSchema).describe(
+    "Artifacts generated in the users' chats, newest first",
+  ),
+  count: z.number().describe("Number of distinct chat artifacts"),
+  chats_scanned: z.number().describe("Chats whose messages were read"),
+  chats_with_artifacts: z.number().describe(
+    "Chats that produced at least one artifact",
+  ),
+  chats_failed: z.array(z.object({
+    chat_id: z.string(),
+    error: z.string(),
+  })).describe(
+    "Chats whose messages could not be read; their artifacts are missing and has_more is true",
+  ),
+  has_more: z.boolean().describe(
+    "True when a page cap, a stuck cursor, or an unreadable chat left the listing incomplete",
+  ),
+  filters: z.object({
+    user_ids: z.array(z.string()),
+    created_since: z.string().nullable(),
+  }).describe("Filters that produced this list"),
+  fetchedAt: z.string().describe(
+    "ISO 8601 timestamp when the list was fetched",
+  ),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
+const ArtifactDownloadSchema = z.object({
+  artifact_id: z.string().describe("Artifact ID requested"),
+  version_id: z.string().nullable().describe(
+    "Version requested; null means the current content",
+  ),
+  status: z.enum(["downloaded", "failed"]).describe(
+    "Outcome for this artifact",
+  ),
+  data_name: z.string().nullable().describe(
+    "Data name of the stored file; read its path with data.latest(<model>, <data_name>).path",
+  ),
+  filename: z.string().nullable().describe(
+    "File name the API suggested in Content-Disposition",
+  ),
+  content_type: z.string().nullable().describe("Content-Type of the download"),
+  size_bytes: z.number().nullable().describe("Bytes received"),
+  md5: z.string().nullable().describe(
+    "MD5 (lowercase hex) of the stored content, after any Content-Encoding was decoded",
+  ),
+  md5_verified: z.boolean().nullable().describe(
+    "True when the bytes match the server's Content-MD5; null when the server sent none",
+  ),
+  error: z.string().nullable().describe("Why the download failed"),
+});
+
+const ArtifactDownloadListSchema = z.object({
+  downloads: z.array(ArtifactDownloadSchema).describe("One entry per artifact"),
+  downloaded: z.number().describe("Artifacts stored"),
+  failed: z.number().describe("Artifacts that could not be stored"),
+  format: z.string().describe("Download format requested: zip or raw"),
+  fetchedAt: z.string().describe("ISO 8601 timestamp when downloads finished"),
+  durationMs: z.number().optional().describe(
+    "Method execution duration in milliseconds",
+  ),
+  collectedBy: z.string().optional().describe(
+    "Extension that collected this data",
+  ),
+});
+
 // =============================================================================
 // API Client
 // =============================================================================
@@ -347,13 +519,28 @@ function retryDelayMs(resp: Response, attempt: number): number {
   return Math.min(1000 * 2 ** attempt, MAX_RETRY_DELAY_MS);
 }
 
-/** Make an authenticated request to the Compliance API. */
+/** Make an authenticated JSON request to the Compliance API. */
 async function complianceRequest(
   key: string,
   path: string,
   params?: Record<string, string | string[]>,
   apiVersion: string = API_VERSION,
 ): Promise<any> {
+  const resp = await complianceFetch(key, path, params, apiVersion);
+  return resp.json();
+}
+
+/**
+ * Make an authenticated request and return the successful Response unread,
+ * retrying documented transient statuses. Throws on any other non-2xx.
+ */
+async function complianceFetch(
+  key: string,
+  path: string,
+  params?: Record<string, string | string[]>,
+  apiVersion: string = API_VERSION,
+  extraHeaders: Record<string, string> = {},
+): Promise<Response> {
   const url = new URL(`${BASE}${path}`);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -375,9 +562,10 @@ async function complianceRequest(
         "x-api-key": key,
         "anthropic-version": apiVersion,
         "Content-Type": "application/json",
+        ...extraHeaders,
       },
     });
-    if (resp.ok) return resp.json();
+    if (resp.ok) return resp;
     const body = await resp.text();
     if (RETRYABLE_STATUSES.has(resp.status)) {
       if (attempt < MAX_RETRIES) {
@@ -555,6 +743,208 @@ function isoTimestamp(name: string, value: string): string {
   return parsed.toISOString();
 }
 
+/** Split a comma-separated argument into trimmed, non-empty, unique items. */
+function splitUnique(v?: string): string[] {
+  return [
+    ...new Set(
+      (v ?? "").split(",").map((t) => t.trim()).filter((t) => t !== ""),
+    ),
+  ];
+}
+
+const SHARED_READ_MODES = new Set(["users", "org", "public"]);
+
+/** Map one raw code-artifact list entry to the stored shape. */
+function mapArtifact(a: any, index: number) {
+  if (!a || typeof a !== "object" || typeof a.id !== "string" || a.id === "") {
+    throw new Error(
+      `Artifact at index ${index} has no id; the response shape changed`,
+    );
+  }
+  const readMode = strOrNull(a.read_mode);
+  const user = a.user && typeof a.user === "object" ? a.user : null;
+  return {
+    id: a.id,
+    name: String(a.name ?? a.title ?? ""),
+    artifact_type: strOrNull(a.artifact_type),
+    owner_user_id: strOrNull(a.owner_user_id ?? user?.id),
+    owner_email: strOrNull(user?.email_address ?? user?.email),
+    read_mode: readMode,
+    shared: readMode !== null && SHARED_READ_MODES.has(readMode),
+    organization_uuid: strOrNull(a.organization_uuid),
+    published_version_id: strOrNull(a.published_version_id),
+    updated_at: strOrNull(a.updated_at),
+    versions: Array.isArray(a.versions)
+      ? a.versions
+        .filter((v: any) =>
+          v && typeof v === "object" && typeof v.id === "string" && v.id !== ""
+        )
+        .map((v: any) => ({
+          id: v.id,
+          created_at: strOrNull(v.created_at),
+          name: strOrNull(v.name),
+        }))
+      : [],
+  };
+}
+
+const USER_ID_RE = /^user_[A-Za-z0-9]+$/;
+
+/**
+ * Resolve a list of user IDs or email addresses to directory user IDs. Emails
+ * are matched case-insensitively against the directory; an email that matches
+ * no user, or a value that is neither form, throws rather than silently
+ * widening or emptying the filter.
+ */
+async function resolveUserIds(
+  key: string,
+  globalArgs: GlobalArgs,
+  values: string[],
+): Promise<string[]> {
+  const ids: string[] = [];
+  const emails: string[] = [];
+  for (const v of values) {
+    if (USER_ID_RE.test(v)) ids.push(v);
+    else if (v.includes("@")) emails.push(v.toLowerCase());
+    else {
+      throw new Error(
+        `users entry (${v}) is neither a user_... ID nor an email address`,
+      );
+    }
+  }
+  if (emails.length > 0) {
+    const orgId = await resolveOrgId(key, globalArgs);
+    const { items, hasMore } = await paginateAll(
+      key,
+      `/v1/compliance/organizations/${orgId}/users`,
+      {},
+      "data",
+    );
+    const byEmail = new Map<string, string>();
+    for (const u of items) {
+      if (typeof u?.email === "string" && typeof u?.id === "string") {
+        byEmail.set(u.email.toLowerCase(), u.id);
+      }
+    }
+    for (const e of emails) {
+      const id = byEmail.get(e);
+      if (!id) {
+        throw new Error(
+          `No directory user has email ${e}${
+            hasMore ? " (the directory listing was cut off)" : ""
+          }. A user who has left the organization is no longer in the directory: pass their user_... ID instead, found as actor.user_id in collect_activities`,
+        );
+      }
+      ids.push(id);
+    }
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * Undo a Content-Encoding the server applied even though identity was asked
+ * for. gzip and deflate decode in place; any other coding throws rather than
+ * storing bytes that are not the artifact.
+ */
+async function decodeBody(
+  bytes: Uint8Array<ArrayBuffer>,
+  header: string | null,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const codings = (header ?? "").split(",").map((c) => c.trim().toLowerCase())
+    .filter((c) => c !== "" && c !== "identity");
+  let out = bytes;
+  // Codings are listed in the order applied; undo them last-first.
+  for (const coding of codings.reverse()) {
+    const format = coding === "gzip" || coding === "x-gzip"
+      ? "gzip"
+      : coding === "deflate"
+      ? "deflate"
+      : null;
+    if (format === null) {
+      throw new Error(`unsupported Content-Encoding ${coding}`);
+    }
+    out = new Uint8Array(
+      await new Response(
+        new Blob([out]).stream().pipeThrough(new DecompressionStream(format)),
+      ).arrayBuffer(),
+    );
+  }
+  return out;
+}
+
+/** MD5 of bytes as lowercase hex. */
+async function md5Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await stdCrypto.subtle.digest("MD5", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Compare a Content-MD5 header with a hex digest. RFC 1864 sends base64; accept
+ * hex too. Returns null when there is no header to compare.
+ */
+function contentMd5Matches(
+  header: string | null,
+  hex: string,
+): boolean | null {
+  const h = header?.trim() ?? "";
+  if (h === "") return null;
+  if (/^[0-9a-fA-F]{32}$/.test(h)) return h.toLowerCase() === hex;
+  try {
+    const raw = atob(h);
+    const asHex = [...raw].map((c) =>
+      c.charCodeAt(0).toString(16).padStart(2, "0")
+    ).join("");
+    return asHex === hex;
+  } catch {
+    return false;
+  }
+}
+
+/** File name from a Content-Disposition header, or null. */
+function dispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      // fall through to the plain form
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/.exec(header);
+  const name = plain?.[1] ?? plain?.[2]?.trim();
+  return name ? name : null;
+}
+
+/**
+ * Data instance name for a listing: keyed on the users and, when a time filter
+ * narrows it, on the filter too, so a filtered run never replaces the full
+ * inventory under the same name.
+ */
+async function listingInstance(
+  prefix: string,
+  userIds: string[],
+  timeFilters: (string | undefined)[],
+): Promise<string> {
+  const short = async (v: string) =>
+    (await md5Hex(new TextEncoder().encode(v))).slice(0, 12);
+  const who = userIds.length === 0
+    ? "all"
+    : userIds.length === 1
+    ? userIds[0]
+    : await short([...userIds].sort().join(","));
+  const narrowed = timeFilters.some((f) => f !== undefined);
+  return narrowed
+    ? `${prefix}-${who}-filtered-${await short(
+      timeFilters.map((f) => f ?? "").join("|"),
+    )}`
+    : `${prefix}-${who}`;
+}
+
+const ARTIFACT_ID_RE = /^cart_[A-Za-z0-9]+$/;
+const CHAT_ARTIFACT_VERSION_RE = /^claude_artifact_version_[A-Za-z0-9]+$/;
+
 // =============================================================================
 // Context Type
 // =============================================================================
@@ -566,6 +956,11 @@ type ModelContext = {
     instance: string,
     data: unknown,
   ) => Promise<{ name: string }>;
+  createFileWriter: (
+    spec: string,
+    instance: string,
+    overrides?: { contentType?: string },
+  ) => { writeAll: (content: Uint8Array) => Promise<{ name: string }> };
   logger: { info: (msg: string, props: Record<string, unknown>) => void };
 };
 
@@ -576,7 +971,7 @@ type ModelContext = {
 /** Claude Enterprise Compliance API — activity feed, directory, effective settings, and security posture observation. */
 export const model = {
   type: "@webframp/anthropic/compliance",
-  version: "2026.12.17.2",
+  version: "2026.12.31.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -683,6 +1078,12 @@ export const model = {
         "Config snapshot report includes security posture; no schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.31.1",
+      description:
+        "Added artifacts, chatArtifacts, and artifactDownloads resources, the artifactContent file, and list_artifacts / list_chat_artifacts / download_artifacts methods; existing schemas unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   reports: ["@webframp/compliance-config-snapshot"],
 
@@ -736,6 +1137,37 @@ export const model = {
       schema: SecurityPostureSchema,
       lifetime: "1h" as const,
       garbageCollection: 5,
+    },
+    artifacts: {
+      description:
+        "Artifacts (designs, pages, docs, sheets) with owner, sharing mode, and recent versions",
+      schema: ArtifactListSchema,
+      lifetime: "1h" as const,
+      garbageCollection: 10,
+    },
+    chatArtifacts: {
+      description:
+        "Artifacts generated inside users' chats, with every version ID, the chat they came from, and its deletion state",
+      schema: ChatArtifactListSchema,
+      lifetime: "1h" as const,
+      garbageCollection: 10,
+    },
+    artifactDownloads: {
+      description:
+        "Outcome of a download_artifacts run: one entry per artifact, with the stored file's data name and MD5 check",
+      schema: ArtifactDownloadListSchema,
+      lifetime: "7d" as const,
+      garbageCollection: 10,
+    },
+  },
+
+  files: {
+    artifactContent: {
+      description:
+        "An artifact's content as the Compliance API returned it (a ZIP archive by default)",
+      contentType: "application/octet-stream",
+      lifetime: "7d" as const,
+      garbageCollection: 3,
     },
   },
 
@@ -1241,6 +1673,548 @@ export const model = {
           { count: result.count, orgId: result.orgId },
         );
         return { dataHandles: [handle] };
+      },
+    },
+
+    list_artifacts: {
+      description:
+        "List artifacts (designs, pages, docs, sheets) with owner, sharing mode (read_mode), and recent versions. Filter by owner (user IDs or emails) and an updated_at window. Metadata only; use download_artifacts for content.",
+      arguments: z.object({
+        users: z.string().optional().describe(
+          "Comma-separated owners as user_... IDs or email addresses (up to 200); emails are resolved through the directory. Omit to list every artifact the key can read",
+        ),
+        updated_since: z.string().optional().describe(
+          "ISO-8601 timestamp — artifacts updated at or after this time. The filter is eventually consistent and sharing changes do not move updated_at; omit it for a complete inventory",
+        ),
+        updated_until: z.string().optional().describe(
+          "ISO-8601 timestamp — artifacts updated at or before this time",
+        ),
+        max_pages: z.string().optional().describe(
+          "Max pages of 100 to fetch (default 50, max 200)",
+        ),
+      }),
+      execute: async (
+        args: {
+          users?: string;
+          updated_since?: string;
+          updated_until?: string;
+          max_pages?: string;
+        },
+        ctx: ModelContext,
+      ) => {
+        const startMs = Date.now();
+        const key = ctx.globalArgs.complianceKey;
+        const requested = splitUnique(args.users);
+        if (requested.length > 200) {
+          throw new Error(
+            `users lists ${requested.length} entries; the API accepts at most 200`,
+          );
+        }
+        const userIds = await resolveUserIds(key, ctx.globalArgs, requested);
+        const since = args.updated_since
+          ? isoTimestamp("updated_since", args.updated_since)
+          : undefined;
+        const until = args.updated_until
+          ? isoTimestamp("updated_until", args.updated_until)
+          : undefined;
+        if (since && until && until < since) {
+          throw new Error(
+            `updated_until (${until}) is earlier than updated_since (${since})`,
+          );
+        }
+        const maxPages = positiveInt("max_pages", args.max_pages, 50, 200);
+        const params: Record<string, string | string[]> = { limit: "100" };
+        if (userIds.length > 0) params["user_ids[]"] = userIds;
+        if (ctx.globalArgs.orgId) {
+          params["organization_ids[]"] = [ctx.globalArgs.orgId];
+        }
+        if (since) params["updated_at.gte"] = since;
+        if (until) params["updated_at.lte"] = until;
+
+        // Pages can be short or empty while next_page is set, so follow the
+        // token until it is absent rather than stopping on an empty page.
+        const raw: any[] = [];
+        const seen = new Set<string>();
+        let page: string | undefined;
+        let pages = 0;
+        let hasMore = false;
+        while (pages < maxPages) {
+          const p = page ? { ...params, page } : params;
+          const data = await complianceRequest(
+            key,
+            "/v1/compliance/apps/code/artifacts",
+            p,
+          );
+          pages++;
+          raw.push(...(Array.isArray(data?.data) ? data.data : []));
+          const next = typeof data?.next_page === "string" &&
+              data.next_page !== ""
+            ? data.next_page
+            : undefined;
+          if (next === undefined) {
+            hasMore = false;
+            break;
+          }
+          if (seen.has(next)) {
+            hasMore = true;
+            ctx.logger.info(
+              "Artifact page token repeated after {pages} page(s); stopping",
+              { pages },
+            );
+            break;
+          }
+          seen.add(next);
+          page = next;
+          hasMore = true; // stays true if the page cap ends the loop
+        }
+        // The list is ordered by ID, and a page boundary can repeat an entry
+        // while the index changes underneath; keep the first copy.
+        const byId = new Map<string, ReturnType<typeof mapArtifact>>();
+        raw.forEach((a, i) => {
+          const m = mapArtifact(a, i);
+          if (!byId.has(m.id)) byId.set(m.id, m);
+        });
+        const artifacts = [...byId.values()];
+        const instance = await listingInstance("artifacts", userIds, [
+          since,
+          until,
+        ]);
+        const handle = await ctx.writeResource("artifacts", instance, {
+          artifacts,
+          count: artifacts.length,
+          shared_count: artifacts.filter((a) => a.shared).length,
+          has_more: hasMore,
+          pages,
+          filters: {
+            user_ids: userIds,
+            updated_since: since ?? null,
+            updated_until: until ?? null,
+          },
+          fetchedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          collectedBy: EXTENSION_NAME,
+        });
+        ctx.logger.info(
+          "Listed {count} artifacts ({shared} shared) in {pages} page(s)",
+          {
+            count: artifacts.length,
+            shared: artifacts.filter((a) => a.shared).length,
+            pages,
+          },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+
+    list_chat_artifacts: {
+      description:
+        "List the artifacts generated in one or more users' chats (up to 10 users): reads each chat's messages and collects every artifact version with its title, type, and chat. Metadata only; pass a version ID to download_artifacts for content.",
+      arguments: z.object({
+        users: z.string().min(1).describe(
+          "Comma-separated chat owners as user_... IDs or email addresses (up to 10); emails are resolved through the directory",
+        ),
+        created_since: z.string().optional().describe(
+          "ISO-8601 timestamp — only chats created at or after this time",
+        ),
+        max_chats: z.string().optional().describe(
+          "Max chats to read messages from (default 500, max 5000)",
+        ),
+      }),
+      execute: async (
+        args: { users: string; created_since?: string; max_chats?: string },
+        ctx: ModelContext,
+      ) => {
+        const startMs = Date.now();
+        const key = ctx.globalArgs.complianceKey;
+        const requested = splitUnique(args.users);
+        if (requested.length === 0) throw new Error("users is empty");
+        if (requested.length > 10) {
+          throw new Error(
+            `users lists ${requested.length} entries; the chats endpoint accepts at most 10`,
+          );
+        }
+        const userIds = await resolveUserIds(key, ctx.globalArgs, requested);
+        const since = args.created_since
+          ? isoTimestamp("created_since", args.created_since)
+          : undefined;
+        const maxChats = positiveInt("max_chats", args.max_chats, 500, 5000);
+        let hasMore = false;
+
+        // Chats page by after_id = last_id, newest-created first by default.
+        const chats: any[] = [];
+        const chatParams: Record<string, string | string[]> = {
+          "user_ids[]": userIds,
+          limit: "1000",
+        };
+        if (ctx.globalArgs.orgId) {
+          chatParams["organization_ids[]"] = [ctx.globalArgs.orgId];
+        }
+        if (since) chatParams["created_at.gte"] = since;
+        let cursor: string | undefined;
+        const seenCursors = new Set<string>();
+        for (let page = 0; chats.length < maxChats; page++) {
+          if (page >= 200) {
+            hasMore = true;
+            ctx.logger.info("Chat listing hit the 200-page cap; stopping", {});
+            break;
+          }
+          const data = await complianceRequest(
+            key,
+            "/v1/compliance/apps/chats",
+            cursor ? { ...chatParams, after_id: cursor } : chatParams,
+          );
+          const batch = Array.isArray(data?.data) ? data.data : [];
+          chats.push(...batch);
+          const last = typeof data?.last_id === "string" && data.last_id !== ""
+            ? data.last_id
+            : batch.length > 0
+            ? batch[batch.length - 1]?.id
+            : undefined;
+          // While the API reports more, the listing is incomplete until a
+          // later page says otherwise; the cap or a stuck cursor leaves it so.
+          hasMore = Boolean(data?.has_more);
+          if (!hasMore) break;
+          // A cursor seen before means the API is cycling; stop, still flagged.
+          if (!last || seenCursors.has(last)) break;
+          seenCursors.add(last);
+          cursor = last;
+        }
+        // The index can shift mid-scan and repeat a chat across pages.
+        const seenChats = new Set<string>();
+        for (let i = chats.length - 1; i >= 0; i--) {
+          const id = chats[i]?.id;
+          if (typeof id !== "string") continue;
+          if (seenChats.has(id)) chats.splice(i, 1);
+          else seenChats.add(id);
+        }
+        if (chats.length > maxChats) {
+          chats.length = maxChats;
+          hasMore = true;
+        }
+
+        type Found = z.infer<typeof ChatArtifactSchema>;
+        const found = new Map<string, Found>();
+        let withArtifacts = 0;
+        const chatsFailed: { chat_id: string; error: string }[] = [];
+        for (const chat of chats) {
+          if (!chat || typeof chat.id !== "string" || chat.id === "") continue;
+          let chatHadArtifact = false;
+          let mCursor: string | undefined;
+          try {
+            for (let page = 0; page < 50; page++) {
+              const p: Record<string, string> = { limit: "1000", order: "asc" };
+              if (mCursor) p.after_id = mCursor;
+              const data = await complianceRequest(
+                key,
+                `/v1/compliance/apps/chats/${
+                  encodeURIComponent(chat.id)
+                }/messages`,
+                p,
+              );
+              const messages = Array.isArray(data?.chat_messages)
+                ? data.chat_messages
+                : Array.isArray(data?.data)
+                ? data.data
+                : [];
+              for (const m of messages) {
+                if (!m || !Array.isArray(m.artifacts)) continue;
+                for (const a of m.artifacts) {
+                  if (
+                    !a || typeof a.id !== "string" || a.id === "" ||
+                    typeof a.version_id !== "string" || a.version_id === ""
+                  ) continue;
+                  const created = strOrNull(m.created_at);
+                  let entry = found.get(a.id);
+                  if (!entry) {
+                    entry = {
+                      id: a.id,
+                      title: strOrNull(a.title),
+                      artifact_type: strOrNull(a.artifact_type),
+                      chat_id: chat.id,
+                      chat_name: String(chat.name ?? ""),
+                      chat_deleted_at: strOrNull(chat.deleted_at),
+                      owner_user_id: strOrNull(chat.user?.id ?? chat.user_id),
+                      latest_version_id: a.version_id,
+                      first_seen_at: created,
+                      last_seen_at: created,
+                      versions: [],
+                    };
+                    found.set(a.id, entry);
+                  }
+                  if (
+                    entry.versions.some((v) => v.version_id === a.version_id)
+                  ) {
+                    continue;
+                  }
+                  chatHadArtifact = true;
+                  entry.versions.push({
+                    version_id: a.version_id,
+                    message_id: String(m.id ?? ""),
+                    created_at: created,
+                    title: strOrNull(a.title),
+                  });
+                  entry.latest_version_id = a.version_id;
+                  entry.last_seen_at = created;
+                  if (a.title) entry.title = String(a.title);
+                  if (a.artifact_type) {
+                    entry.artifact_type = String(a.artifact_type);
+                  }
+                }
+              }
+              const tail = messages.length > 0
+                ? messages[messages.length - 1]?.id
+                : undefined;
+              const last =
+                typeof data?.last_id === "string" && data.last_id !== ""
+                  ? data.last_id
+                  : typeof tail === "string" && tail !== ""
+                  ? tail
+                  : undefined;
+              if (!data?.has_more) break;
+              if (!last || last === mCursor || page === 49) {
+                hasMore = true;
+                break;
+              }
+              mCursor = last;
+            }
+          } catch (err) {
+            // One unreadable chat (a 5xx, or a chat removed mid-scan) must not
+            // discard every other chat's artifacts: record it and go on.
+            const error = err instanceof Error ? err.message : String(err);
+            chatsFailed.push({ chat_id: chat.id, error });
+            hasMore = true;
+            ctx.logger.info("Reading chat {chat} failed: {error}", {
+              chat: chat.id,
+              error,
+            });
+          }
+          if (chatHadArtifact) withArtifacts++;
+        }
+        const readable =
+          chats.filter((c) => c && typeof c.id === "string" && c.id !== "")
+            .length;
+        if (readable > 0 && chatsFailed.length === readable) {
+          throw new Error(
+            `Could not read any of ${readable} chat(s): ${
+              chatsFailed.slice(0, 3).map((f) => `${f.chat_id}: ${f.error}`)
+                .join("; ")
+            }`,
+          );
+        }
+        // Order each artifact's versions by time rather than trusting the
+        // message order, then derive latest and seen times from that order.
+        for (const a of found.values()) {
+          a.versions.sort((x, y) =>
+            (x.created_at ?? "").localeCompare(y.created_at ?? "")
+          );
+          const newest = a.versions[a.versions.length - 1];
+          a.latest_version_id = newest.version_id;
+          a.first_seen_at = a.versions[0].created_at;
+          a.last_seen_at = newest.created_at;
+          const titled = [...a.versions].reverse().find((v) => v.title);
+          if (titled) a.title = titled.title;
+        }
+        const artifacts = [...found.values()].sort((a, b) =>
+          (b.last_seen_at ?? "").localeCompare(a.last_seen_at ?? "")
+        );
+        const instance = await listingInstance("chat-artifacts", userIds, [
+          since,
+        ]);
+        const handle = await ctx.writeResource("chatArtifacts", instance, {
+          artifacts,
+          count: artifacts.length,
+          chats_scanned: chats.length,
+          chats_with_artifacts: withArtifacts,
+          chats_failed: chatsFailed,
+          has_more: hasMore,
+          filters: { user_ids: userIds, created_since: since ?? null },
+          fetchedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          collectedBy: EXTENSION_NAME,
+        });
+        ctx.logger.info(
+          "Found {count} chat artifacts across {chats} chat(s)",
+          { count: artifacts.length, chats: chats.length },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+
+    download_artifacts: {
+      description:
+        "Fan-out: download the content of one or more artifacts and store each as an artifactContent file, verifying the server's Content-MD5. Takes code artifact IDs (cart_..., from list_artifacts; ZIP by default, which Docs, Sheets, and multi-file artifacts require) and chat artifact version IDs (claude_artifact_version_..., from list_chat_artifacts; always their text). Read-only on the Anthropic side.",
+      arguments: z.object({
+        artifact_ids: z.string().min(1).describe(
+          "Comma-separated IDs, up to 50: cart_... from list_artifacts or claude_artifact_version_... from list_chat_artifacts",
+        ),
+        version_id: z.string().optional().describe(
+          "Download this version of a cart_... artifact instead of its current content; needs exactly one artifact_id",
+        ),
+        format: z.enum(["zip", "raw"]).optional().describe(
+          "For cart_... IDs: zip (default) requests multi_file_format=zip; raw requests the bare content, which only single-file artifacts support. Ignored for chat artifact versions",
+        ),
+      }),
+      execute: async (
+        args: { artifact_ids: string; version_id?: string; format?: string },
+        ctx: ModelContext,
+      ) => {
+        const startMs = Date.now();
+        const key = ctx.globalArgs.complianceKey;
+        const ids = splitUnique(args.artifact_ids);
+        if (ids.length === 0) throw new Error("artifact_ids is empty");
+        if (ids.length > 50) {
+          throw new Error(
+            `artifact_ids lists ${ids.length} artifacts; download at most 50 per run`,
+          );
+        }
+        const bad = ids.filter((id) =>
+          !ARTIFACT_ID_RE.test(id) && !CHAT_ARTIFACT_VERSION_RE.test(id)
+        );
+        if (bad.length > 0) {
+          throw new Error(
+            `artifact_ids must be cart_... or claude_artifact_version_... IDs; not valid: ${
+              bad.join(", ")
+            }`,
+          );
+        }
+        const versionId = args.version_id?.trim() || null;
+        if (
+          versionId !== null &&
+          (ids.length !== 1 || !ARTIFACT_ID_RE.test(ids[0]))
+        ) {
+          throw new Error(
+            "version_id needs exactly one cart_... artifact_id",
+          );
+        }
+        if (versionId !== null && !/^[A-Za-z0-9_-]+$/.test(versionId)) {
+          throw new Error(
+            `version_id (${versionId}) has unexpected characters`,
+          );
+        }
+        const format = args.format ?? "zip";
+        const params = format === "zip"
+          ? { multi_file_format: "zip" }
+          : undefined;
+
+        const handles: { name: string }[] = [];
+        const downloads: z.infer<typeof ArtifactDownloadSchema>[] = [];
+        for (const id of ids) {
+          const isChat = CHAT_ARTIFACT_VERSION_RE.test(id);
+          const path = isChat
+            ? `/v1/compliance/apps/artifacts/${id}/content`
+            : versionId
+            ? `/v1/compliance/apps/code/artifacts/${id}/versions/${
+              encodeURIComponent(versionId)
+            }`
+            : `/v1/compliance/apps/code/artifacts/${id}/content`;
+          const entry: z.infer<typeof ArtifactDownloadSchema> = {
+            artifact_id: id,
+            version_id: versionId,
+            status: "failed",
+            data_name: null,
+            filename: null,
+            content_type: null,
+            size_bytes: null,
+            md5: null,
+            md5_verified: null,
+            error: null,
+          };
+          try {
+            // Ask for the bytes unencoded. Setting accept-encoding also stops
+            // fetch from decoding a compressed body itself, so the length and
+            // MD5 checks below always see the bytes as sent; a server that
+            // compresses anyway is decoded after the checks.
+            const resp = await complianceFetch(
+              key,
+              path,
+              isChat ? undefined : params,
+              API_VERSION,
+              { "accept-encoding": "identity" },
+            );
+            // An error after the 200 can cut the body short; arrayBuffer then
+            // rejects, and the length and MD5 checks catch a quiet truncation.
+            const received = new Uint8Array(await resp.arrayBuffer());
+            const declared = resp.headers.get("content-length");
+            if (
+              declared !== null && /^\d+$/.test(declared) &&
+              Number(declared) !== received.byteLength
+            ) {
+              throw new Error(
+                `received ${received.byteLength} bytes, Content-Length said ${declared}`,
+              );
+            }
+            const verified = contentMd5Matches(
+              resp.headers.get("content-md5"),
+              await md5Hex(received),
+            );
+            if (verified === false) {
+              throw new Error("Content-MD5 does not match the bytes received");
+            }
+            const bytes = await decodeBody(
+              received,
+              resp.headers.get("content-encoding"),
+            );
+            const hex = await md5Hex(bytes);
+            const contentType = resp.headers.get("content-type") ??
+              "application/octet-stream";
+            const dataName = versionId
+              ? `content-${id}-v-${versionId}`
+              : `content-${id}`;
+            const handle = await ctx.createFileWriter(
+              "artifactContent",
+              dataName,
+              { contentType },
+            ).writeAll(bytes);
+            handles.push(handle);
+            Object.assign(entry, {
+              status: "downloaded",
+              data_name: handle.name ?? dataName,
+              filename: dispositionFilename(
+                resp.headers.get("content-disposition"),
+              ),
+              content_type: contentType,
+              size_bytes: bytes.byteLength,
+              md5: hex,
+              md5_verified: verified,
+            });
+          } catch (err) {
+            entry.error = err instanceof Error ? err.message : String(err);
+            ctx.logger.info("Download of {id} failed: {error}", {
+              id,
+              error: entry.error,
+            });
+          }
+          downloads.push(entry);
+        }
+        const downloaded = downloads.filter((d) => d.status === "downloaded")
+          .length;
+        const failed = downloads.length - downloaded;
+        handles.push(
+          await ctx.writeResource("artifactDownloads", "downloads", {
+            downloads,
+            downloaded,
+            failed,
+            format,
+            fetchedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+            collectedBy: EXTENSION_NAME,
+          }),
+        );
+        ctx.logger.info(
+          "Downloaded {downloaded} artifact(s), {failed} failed",
+          {
+            downloaded,
+            failed,
+          },
+        );
+        if (downloaded === 0) {
+          throw new Error(
+            `No artifact downloaded: ${
+              downloads.map((d) => `${d.artifact_id}: ${d.error}`).join("; ")
+            }`,
+          );
+        }
+        return { dataHandles: handles };
       },
     },
 

@@ -1,14 +1,15 @@
 manifestVersion: 1
 name: "@webframp/anthropic/compliance"
 license: Apache-2.0
-version: "2026.12.17.2"
+version: "2026.12.31.1"
 description: |
   Observe a Claude Enterprise account via the Compliance API. Covers the
   6-year activity audit feed, organization directory (users, roles, groups
   with SCIM source attribution), effective runtime settings (retention,
   redaction, IP allowlist, SSO mode, code execution egress), and the Security
   Center posture (each control's current value against Anthropic's
-  recommended value).
+  recommended value), and artifacts: who owns what, how it is shared, and its
+  content.
 
   ## Authentication
 
@@ -44,6 +45,14 @@ description: |
   # One user's history, walking back through older pages
   swamp model method run claude-compliance collect_activities \
     --input actor_ids=user_01abc --input limit=1000 --input max_pages=10
+
+  # One person's artifacts and chat artifacts, then download a few
+  swamp model method run claude-compliance list_artifacts \
+    --input users=person@example.com
+  swamp model method run claude-compliance list_chat_artifacts \
+    --input users=person@example.com
+  swamp model method run claude-compliance download_artifacts \
+    --input artifact_ids=cart_01abc,claude_artifact_version_01def
   ```
 
   ## Methods
@@ -59,6 +68,13 @@ description: |
     Anthropic's recommended value (desired_state), rating, attestation
   - collect_activities — audit feed (6-year retention); filter by type,
     actor, time window; page back with max_pages / after_id
+  - list_artifacts — artifacts by owner (user IDs or emails) with sharing
+    mode (read_mode) and recent versions
+  - list_chat_artifacts — artifacts generated in up to 10 users' chats, every
+    version ID with its chat
+  - download_artifacts — fan-out download of up to 50 artifacts (cart_... or
+    claude_artifact_version_...), stored as files and checked against
+    Content-Length and Content-MD5
 
   ## Reports
 
@@ -83,6 +99,7 @@ additionalFiles:
 labels:
   - ai
   - anthropic
+  - artifacts
   - audit
   - claude
   - compliance
