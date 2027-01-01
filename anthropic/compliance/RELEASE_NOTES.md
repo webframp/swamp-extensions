@@ -1,3 +1,39 @@
+## 2026.12.31.1
+
+**Added:** Three artifact methods, for finding and recovering someone's work
+when they leave a team without sharing it.
+
+- `list_artifacts` reads `GET /v1/compliance/apps/code/artifacts` and stores an
+  `artifacts` resource: each artifact's name, type, owner, `read_mode`, a
+  `shared` flag, the published version, `updated_at`, and recent versions. It
+  takes `users` as user IDs or email addresses (emails are resolved through the
+  directory; an unknown email throws rather than listing everyone), an
+  `updated_at` window, and `max_pages`. It follows `next_page` past empty pages
+  and sets `has_more` when the page cap stops it.
+- `list_chat_artifacts` reads the chats of up to 10 users and each chat's
+  messages, and stores a `chatArtifacts` resource: every artifact generated in
+  those chats with its title, type, chat, the chat's `deleted_at`, and every
+  version ID. A chat whose messages cannot be read is listed in `chats_failed`
+  and sets `has_more`; the run fails only when no chat could be read.
+- `download_artifacts` downloads up to 50 artifacts in one run, by `cart_...` ID
+  (ZIP by default, or one `version_id`) or by `claude_artifact_version_...` ID,
+  and stores each as an `artifactContent` file (`content-<id>`, or
+  `content-<id>-v-<version>` for a version). It asks for
+  `Accept-Encoding: identity`. A body shorter than `Content-Length`, or one
+  whose MD5 does not match `Content-MD5`, records that artifact as failed; a
+  gzip or deflate body the server sends anyway is decoded after those checks.
+  The `artifactDownloads` resource lists every outcome. The run fails only when
+  nothing downloads.
+
+A listing narrowed by a time filter is stored under its own instance name, so it
+never replaces the full inventory.
+
+All three only read from Anthropic. The Compliance API has no call that shares
+an artifact or changes its owner.
+
+**Upgrade note:** Existing resources are unchanged. Adds a pinned
+`jsr:@std/crypto@1.0.5` import for MD5.
+
 ## 2026.12.17.2
 
 **Changed:** The config-snapshot report now includes the latest

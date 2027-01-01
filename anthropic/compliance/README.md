@@ -17,6 +17,13 @@ Captures versioned snapshots of:
   `not_attested`, `descriptive`), and attestation. The endpoint returns 404 when
   the Security posture page is off for the organization; a 404 does not mean
   there are no failed controls.
+- **Artifacts** — one user's (or everyone's) artifacts with owner, sharing mode
+  (`read_mode`: `owner`, `users`, `org`, `public`), and recent versions; the
+  artifacts generated inside users' chats; and the content of any of them,
+  stored as swamp files. Useful when someone leaves a team without sharing their
+  work: list what they own, see what is still private, and download only what
+  the team needs. The Compliance API cannot change sharing or ownership, so hand
+  the downloads to the team or ask the owner to share.
 
 The `config-snapshot` report runs after every method and gathers the latest
 settings, roles, groups, organizations, security posture, and directory user
@@ -48,6 +55,12 @@ swamp model method run claude-compliance sync_directory
 swamp model method run claude-compliance sync_effective_settings
 swamp model method run claude-compliance sync_security_posture
 swamp model method run claude-compliance collect_activities
+
+# One person's artifacts and chat artifacts, then download a few
+swamp model method run claude-compliance list_artifacts --input users=person@example.com
+swamp model method run claude-compliance list_chat_artifacts --input users=person@example.com
+swamp model method run claude-compliance download_artifacts \
+  --input artifact_ids=cart_01abc,claude_artifact_version_01def
 ```
 
 ## CEL query examples
@@ -67,6 +80,54 @@ swamp data query claude-compliance \
 ```
 
 ## Troubleshooting
+
+### Artifacts can be gone before you look
+
+The organization's `data_retention_periods` setting removes artifacts and chats
+on its own schedule, often sooner for private artifacts than for shared ones.
+Removed artifacts drop out of `list_artifacts` and return 404 from
+`download_artifacts`; the activity feed (`claude_artifact_published`,
+`claude_artifact_sharing_updated`) still records that they existed. Check
+`sync_effective_settings` before promising anyone a recovery.
+
+### What each download contains
+
+- `cart_...` (from `list_artifacts`): requested with `multi_file_format=zip`.
+  Designs, Docs, Sheets, and multi-file artifacts arrive as a ZIP; single-file
+  artifacts come back as their own content (for example `text/html`). Use
+  `format=raw` to ask for the bare content.
+- `claude_artifact_version_...` (from `list_chat_artifacts`): a JSON object with
+  `id`, `title`, `artifact_type`, and `content` (the text).
+
+Downloads ask for `Accept-Encoding: identity`. Every body is checked against
+`Content-Length` and, when the server sends one, `Content-MD5`, as received; a
+mismatch records the artifact as failed rather than storing a truncated file. A
+body the server compressed anyway (gzip or deflate) is decoded after the checks;
+any other encoding is recorded as failed. Current content is stored as
+`content-<id>` and a version as `content-<id>-v-<version>`, so a version
+download never replaces the current copy. The `artifactDownloads` resource lists
+each artifact's outcome and the data name of its stored file.
+
+### Listings
+
+A run with a time filter (`updated_since`, `updated_until`, `created_since`) is
+stored under its own name (`artifacts-<user>-filtered-<hash>`), so it never
+replaces the full inventory at `artifacts-<user>`. In `list_chat_artifacts`, a
+chat whose messages cannot be read is listed in `chats_failed` and sets
+`has_more`; the other chats are still stored, and the run fails only when no
+chat could be read.
+
+Emails are resolved through the directory, which no longer lists someone who has
+left the organization. For them, pass the `user_...` ID: it is the
+`actor.user_id` on their activities in `collect_activities`.
+
+### Claude Design projects are not in the Compliance API
+
+A Claude Design project (`design_proj_...`) shows up only in the activity feed
+(`design_project_created`, `design_project_sharing_updated`, ...). Its content
+appears through `list_artifacts` only once something from it is published as an
+artifact (`artifact_type` `claude_design`). Until then only its owner can share
+it.
 
 ### 600 req/min shared rate limit
 
